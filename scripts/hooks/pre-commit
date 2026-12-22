@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Block env files / key material outright.
+bad=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '(^|/)\.env($|\.)|\.(pem|key|p12)$|\.gguf$' | grep -v '\.env\.example$' || true)
+if [ -n "$bad" ]; then echo "✗ コミット禁止ファイル:" >&2; echo "$bad" >&2; exit 1; fi
+# Secret scan on staged changes.
+if command -v gitleaks >/dev/null; then
+  gitleaks protect --staged --redact -v
+else
+  echo "✗ gitleaks が未導入です: brew install gitleaks" >&2; exit 1
+fi
+uv run ruff check .
+uv run ruff format --check .
