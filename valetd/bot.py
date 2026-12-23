@@ -10,7 +10,7 @@ from openai import OpenAI
 from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 
-from valetd.history import Thread, build_thread, should_reply
+from valetd.history import Thread, build_thread, should_reply, split_message
 
 load_dotenv()
 log = logging.getLogger("valetd")
@@ -69,7 +69,23 @@ def respond(channel: str, thread_ts: str, event_ts: str, say, thread: Thread | N
     except Exception as e:
         log.exception("llm failed channel=%s thread=%s", channel, thread_ts)
         reply = f":warning: LLM呼び出しに失敗しました: `{e}`"
-    app.client.chat_update(channel=channel, ts=placeholder["ts"], text=reply)
+    post_reply(channel, thread_ts, placeholder["ts"], reply)
+
+
+def post_reply(channel: str, thread_ts: str, placeholder_ts: str, reply: str):
+    """Replace the placeholder with the first chunk and post the rest in the same thread."""
+    first, *rest = split_message(reply)
+    try:
+        app.client.chat_update(channel=channel, ts=placeholder_ts, text=first)
+        for chunk in rest:
+            app.client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=chunk)
+    except Exception as e:
+        log.exception("slack post failed channel=%s thread=%s", channel, thread_ts)
+        app.client.chat_update(
+            channel=channel,
+            ts=placeholder_ts,
+            text=f":warning: Slackへの送信に失敗しました: `{e}`",
+        )
 
 
 @app.event("app_mention")
