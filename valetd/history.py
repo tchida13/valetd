@@ -38,3 +38,26 @@ def should_reply(thread: Thread, event_ts: str) -> bool:
     if not thread.ends_with_user:
         return False
     return thread.latest_user_ts is None or float(event_ts) >= float(thread.latest_user_ts)
+
+
+def split_message(text: str, limit: int = 3000) -> list[str]:
+    """Split text into chunks of at most `limit` chars, preferring paragraph/line breaks.
+
+    A ``` code fence left open at a cut is closed there and reopened in the next chunk.
+    """
+    chunks: list[str] = []
+    rest, reopen = text.strip(), False
+    while rest:
+        prefix = "```\n" if reopen else ""
+        room = limit - len(prefix) - 4  # reserve space for a closing fence
+        if len(prefix) + len(rest) <= limit:
+            chunks.append(prefix + rest)
+            break
+        window = rest[:room]
+        cut = max(window.rfind("\n\n"), window.rfind("\n"), window.rfind(" "))
+        if cut < room // 2:
+            cut = room
+        head, rest = rest[:cut].rstrip(), rest[cut:].lstrip()
+        reopen = (prefix + head).count("```") % 2 == 1
+        chunks.append(prefix + head + ("\n```" if reopen else ""))
+    return chunks

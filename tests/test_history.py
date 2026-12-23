@@ -1,4 +1,4 @@
-from valetd.history import PLACEHOLDER, build_thread, should_reply
+from valetd.history import PLACEHOLDER, build_thread, should_reply, split_message
 
 ME = "UBOT"
 
@@ -32,3 +32,30 @@ def test_only_newest_user_message_is_answered():
     t = build_thread([msg("1.0", "U1", "a"), msg("2.0", "U1", "b")], ME, "s")
     assert not should_reply(t, "1.0")
     assert should_reply(t, "2.0")
+
+
+def test_split_short_text_is_single_chunk():
+    assert split_message("hello", 100) == ["hello"]
+
+
+def test_split_respects_limit_and_keeps_content():
+    text = "\n\n".join(f"paragraph {i} " + "x" * 50 for i in range(40))
+    chunks = split_message(text, 300)
+    assert len(chunks) > 1
+    assert all(len(c) <= 300 for c in chunks)
+    assert "".join(c.replace("\n", "").replace(" ", "") for c in chunks) == text.replace(
+        "\n", ""
+    ).replace(" ", "")
+
+
+def test_split_hard_cuts_text_without_breaks():
+    chunks = split_message("a" * 1000, 300)
+    assert all(len(c) <= 300 for c in chunks)
+    assert sum(len(c) for c in chunks) == 1000
+
+
+def test_split_balances_code_fences():
+    text = "```\n" + "\n".join(f"line {i}" for i in range(200)) + "\n```"
+    chunks = split_message(text, 300)
+    assert len(chunks) > 1
+    assert all(c.count("```") % 2 == 0 for c in chunks)
