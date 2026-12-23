@@ -2,7 +2,6 @@
 
 import logging
 import os
-import re
 import sys
 import time
 
@@ -10,6 +9,8 @@ from dotenv import load_dotenv
 from openai import OpenAI
 from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
+
+from valetd.history import Thread, build_thread, should_reply
 
 load_dotenv()
 log = logging.getLogger("valetd")
@@ -33,26 +34,22 @@ def bot_id() -> str:
     return _bot_user_id
 
 
-def build_messages(channel: str, thread_ts: str) -> tuple[list[dict], bool]:
-    """Return (chat messages, whether the bot already took part in the thread)."""
-    me = bot_id()
+def fetch_thread(channel: str, thread_ts: str) -> Thread:
     replies = app.client.conversations_replies(channel=channel, ts=thread_ts, limit=MAX_HISTORY)
-    msgs, bot_participated = [{"role": "system", "content": SYSTEM_PROMPT}], False
-    for m in replies["messages"][-MAX_HISTORY:]:
-        text = re.sub(rf"<@{me}>\s*", "", m.get("text", "")).strip()
-        if not text:
-            continue
-        if m.get("user") == me:
-            bot_participated = True
-            msgs.append({"role": "assistant", "content": text})
-        elif not m.get("bot_id"):
-            msgs.append({"role": "user", "content": f"<@{m['user']}>: {text}"})
-    return msgs, bot_participated
+    return build_thread(replies["messages"][-MAX_HISTORY:], bot_id(), SYSTEM_PROMPT)
 
 
-def respond(channel: str, thread_ts: str, say, messages: list[dict] | None = None):
-    if messages is None:
-        messages, _ = build_messages(channel, thread_ts)
+def respond(channel: str, thread_ts: str, event_ts: str, say, thread: Thread | None = None):
+    thread = thread or fetch_thread(channel, thread_ts)
+    if not should_reply(thread, event_ts):
+        log.info(
+            "skip channel=%s thread=%s event_ts=%s (stale or nothing to answer)",
+            channel,
+            thread_ts,
+            event_ts,
+        )
+        return
+    messages = thread.messages
     placeholder = say(text="…考え中", thread_ts=thread_ts)
     started = time.perf_counter()
     try:
@@ -78,7 +75,7 @@ def respond(channel: str, thread_ts: str, say, messages: list[dict] | None = Non
 @app.event("app_mention")
 def on_mention(event, say):
     log.info("event=app_mention channel=%s user=%s", event["channel"], event.get("user"))
-    respond(event["channel"], event.get("thread_ts") or event["ts"], say)
+    respond(event["channel"], event.get("thread_ts") or event["ts"], event["ts"], say)
 
 
 @app.event("message")
@@ -90,21 +87,21 @@ def on_message(event, say):
         return  # handled by app_mention
     if event.get("channel_type") == "im":
         log.info("event=dm channel=%s user=%s", channel, event.get("user"))
-        respond(channel, event.get("thread_ts") or event["ts"], say)
+        respond(channel, event.get("thread_ts") or event["ts"], event["ts"], say)
         return
     # In channels: follow up only in threads where the bot already replied.
     thread_ts = event.get("thread_ts")
     if not thread_ts:
         return
-    messages, participated = build_messages(channel, thread_ts)
-    if participated:
+    thread = fetch_thread(channel, thread_ts)
+    if thread.bot_participated:
         log.info(
             "event=thread_followup channel=%s thread=%s user=%s",
             channel,
             thread_ts,
             event.get("user"),
         )
-        respond(channel, thread_ts, say, messages)
+        respond(channel, thread_ts, event["ts"], say, thread)
 
 
 def watch_connection(handler: SocketModeHandler, interval: float = 30.0, max_down: int = 4):
