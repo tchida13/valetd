@@ -3,7 +3,7 @@
 import logging
 import os
 import re
-import threading
+import sys
 import time
 
 from dotenv import load_dotenv
@@ -107,6 +107,24 @@ def on_message(event, say):
         respond(channel, thread_ts, say, messages)
 
 
+def watch_connection(handler: SocketModeHandler, interval: float = 30.0, max_down: int = 4):
+    """Exit when the socket stays down so the supervisor (launchd) restarts us.
+
+    The SDK's own reconnect sometimes never recovers after sleep / network loss.
+    """
+    down = 0
+    while True:
+        time.sleep(interval)
+        if handler.client.is_connected():
+            down = 0
+            continue
+        down += 1
+        log.warning("socket disconnected (%d/%d)", down, max_down)
+        if down >= max_down:
+            log.error("socket did not recover; exiting for restart")
+            sys.exit(1)
+
+
 def main():
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
@@ -115,7 +133,7 @@ def main():
     handler = SocketModeHandler(app, os.environ["SLACK_APP_TOKEN"])
     handler.connect()
     log.info("connected to Slack Socket Mode as %s (model=%s)", bot_id(), MODEL)
-    threading.Event().wait()
+    watch_connection(handler)
 
 
 if __name__ == "__main__":

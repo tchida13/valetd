@@ -14,3 +14,14 @@ Slack (Socket Mode) ↔ llama.cpp (Qwen4) bridge running on this Mac.
 - `@valetd ...` in a channel → replies in thread.
 - Any message in a thread where the bot already replied → bot continues (no mention needed).
 - DMs → always replied to.
+
+## 常駐運用 (launchd)
+```sh
+scripts/install-launchd.sh     # llama-server と bot を LaunchAgent として登録 (ログイン時に自動起動、落ちたら再起動)
+scripts/uninstall-launchd.sh   # 解除
+launchctl print gui/$(id -u)/com.valetd.bot | head   # 状態確認
+tail -f logs/bot.log logs/llama.log
+```
+- 蓋を閉じても止めない場合 (AC 電源推奨): `sudo pmset -a disablesleep 1`。戻す: `sudo pmset -a disablesleep 0`
+- Socket Mode が約2分間切れたままならボットは自ら終了し、launchd が再起動する。
+- LaunchAgent はログイン後に動く。再起動後はログインが必要 (自動ログインを設定すると無人運用できる)。
