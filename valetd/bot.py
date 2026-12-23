@@ -3,6 +3,8 @@
 import logging
 import os
 import re
+import threading
+import time
 
 from dotenv import load_dotenv
 from openai import OpenAI
@@ -16,6 +18,7 @@ MODEL = os.getenv("LLAMA_MODEL", "qwen4")
 SYSTEM_PROMPT = os.getenv("SYSTEM_PROMPT", "You are a helpful assistant.")
 MAX_HISTORY = int(os.getenv("MAX_HISTORY", "30"))
 MAX_TOKENS = int(os.getenv("MAX_TOKENS", "8192"))
+LOG_CONTENT = os.getenv("LOG_CONTENT") == "1"
 
 llm = OpenAI(base_url=os.getenv("LLAMA_BASE_URL", "http://127.0.0.1:8080/v1"), api_key="none")
 app = App(token=os.environ["SLACK_BOT_TOKEN"])
@@ -51,17 +54,30 @@ def respond(channel: str, thread_ts: str, say, messages: list[dict] | None = Non
     if messages is None:
         messages, _ = build_messages(channel, thread_ts)
     placeholder = say(text="…考え中", thread_ts=thread_ts)
+    started = time.perf_counter()
     try:
         out = llm.chat.completions.create(model=MODEL, messages=messages, max_tokens=MAX_TOKENS)
         reply = (out.choices[0].message.content or "").strip() or "(空の応答)"
+        usage = out.usage
+        log.info(
+            "replied channel=%s thread=%s elapsed=%.1fs prompt_tokens=%s completion_tokens=%s",
+            channel,
+            thread_ts,
+            time.perf_counter() - started,
+            usage.prompt_tokens if usage else "?",
+            usage.completion_tokens if usage else "?",
+        )
+        if LOG_CONTENT:
+            log.info("content in=%r out=%r", messages[-1]["content"], reply)
     except Exception as e:
-        log.exception("llm failed")
+        log.exception("llm failed channel=%s thread=%s", channel, thread_ts)
         reply = f":warning: LLM呼び出しに失敗しました: `{e}`"
     app.client.chat_update(channel=channel, ts=placeholder["ts"], text=reply)
 
 
 @app.event("app_mention")
 def on_mention(event, say):
+    log.info("event=app_mention channel=%s user=%s", event["channel"], event.get("user"))
     respond(event["channel"], event.get("thread_ts") or event["ts"], say)
 
 
@@ -73,6 +89,7 @@ def on_message(event, say):
     if f"<@{bot_id()}>" in text:
         return  # handled by app_mention
     if event.get("channel_type") == "im":
+        log.info("event=dm channel=%s user=%s", channel, event.get("user"))
         respond(channel, event.get("thread_ts") or event["ts"], say)
         return
     # In channels: follow up only in threads where the bot already replied.
@@ -81,12 +98,24 @@ def on_message(event, say):
         return
     messages, participated = build_messages(channel, thread_ts)
     if participated:
+        log.info(
+            "event=thread_followup channel=%s thread=%s user=%s",
+            channel,
+            thread_ts,
+            event.get("user"),
+        )
         respond(channel, thread_ts, say, messages)
 
 
 def main():
-    logging.basicConfig(level=logging.INFO)
-    SocketModeHandler(app, os.environ["SLACK_APP_TOKEN"]).start()
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    handler = SocketModeHandler(app, os.environ["SLACK_APP_TOKEN"])
+    handler.connect()
+    log.info("connected to Slack Socket Mode as %s (model=%s)", bot_id(), MODEL)
+    threading.Event().wait()
 
 
 if __name__ == "__main__":
