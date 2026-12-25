@@ -61,3 +61,18 @@ def split_message(text: str, limit: int = 3000) -> list[str]:
         reopen = (prefix + head).count("```") % 2 == 1
         chunks.append(prefix + head + ("\n```" if reopen else ""))
     return chunks
+
+
+TRUNCATED_NOTE = "\n\n_(生成上限に達したため、ここで打ち切られました)_"
+EMPTY_TRUNCATED = (
+    ":warning: 推論中に生成上限に達したため、回答を出力できませんでした。"
+    "質問を短く分けるか、`MAX_TOKENS` / `LLAMA_REASONING_BUDGET` を見直してください。"
+)
+
+
+def finalize_reply(content: str | None, finish_reason: str | None) -> str:
+    """Turn the raw completion into Slack text, making truncation visible."""
+    text = (content or "").strip()
+    if finish_reason == "length":
+        return text + TRUNCATED_NOTE if text else EMPTY_TRUNCATED
+    return text or "(空の応答)"

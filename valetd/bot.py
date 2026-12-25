@@ -10,7 +10,7 @@ from openai import OpenAI
 from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 
-from valetd.history import Thread, build_thread, should_reply, split_message
+from valetd.history import Thread, build_thread, finalize_reply, should_reply, split_message
 
 load_dotenv()
 log = logging.getLogger("valetd")
@@ -20,6 +20,23 @@ SYSTEM_PROMPT = os.getenv("SYSTEM_PROMPT", "You are a helpful assistant.")
 MAX_HISTORY = int(os.getenv("MAX_HISTORY", "30"))
 MAX_TOKENS = int(os.getenv("MAX_TOKENS", "8192"))
 LOG_CONTENT = os.getenv("LOG_CONTENT") == "1"
+LANGUAGE_GUARD = os.getenv(
+    "LANGUAGE_GUARD",
+    "日本語で答えるときは日本語の漢字（常用漢字）だけを使い、"
+    "中国語の簡体字・繁体字を混ぜないでください。",
+)
+SYSTEM_PROMPT = f"{SYSTEM_PROMPT}\n{LANGUAGE_GUARD}" if LANGUAGE_GUARD else SYSTEM_PROMPT
+
+# Sampling (llama.cpp's own defaults otherwise; Qwen drifts into Chinese at temperature 1.0).
+SAMPLING = {
+    "temperature": float(os.getenv("TEMPERATURE", "0.7")),
+    "top_p": float(os.getenv("TOP_P", "0.8")),
+    "presence_penalty": float(os.getenv("PRESENCE_PENALTY", "0")),
+}
+EXTRA_SAMPLING = {
+    "top_k": int(os.getenv("TOP_K", "20")),
+    "min_p": float(os.getenv("MIN_P", "0")),
+}
 
 llm = OpenAI(base_url=os.getenv("LLAMA_BASE_URL", "http://127.0.0.1:8080/v1"), api_key="none")
 app = App(token=os.environ["SLACK_BOT_TOKEN"])
@@ -53,16 +70,25 @@ def respond(channel: str, thread_ts: str, event_ts: str, say, thread: Thread | N
     placeholder = say(text="…考え中", thread_ts=thread_ts)
     started = time.perf_counter()
     try:
-        out = llm.chat.completions.create(model=MODEL, messages=messages, max_tokens=MAX_TOKENS)
-        reply = (out.choices[0].message.content or "").strip() or "(空の応答)"
+        out = llm.chat.completions.create(
+            model=MODEL,
+            messages=messages,
+            max_tokens=MAX_TOKENS,
+            extra_body=EXTRA_SAMPLING,
+            **SAMPLING,
+        )
+        choice = out.choices[0]
+        reply = finalize_reply(choice.message.content, choice.finish_reason)
         usage = out.usage
         log.info(
-            "replied channel=%s thread=%s elapsed=%.1fs prompt_tokens=%s completion_tokens=%s",
+            "replied channel=%s thread=%s elapsed=%.1fs prompt_tokens=%s completion_tokens=%s "
+            "finish=%s",
             channel,
             thread_ts,
             time.perf_counter() - started,
             usage.prompt_tokens if usage else "?",
             usage.completion_tokens if usage else "?",
+            choice.finish_reason,
         )
         if LOG_CONTENT:
             log.info("content in=%r out=%r", messages[-1]["content"], reply)

@@ -12,4 +12,5 @@ exec llama-server \
   --alias "${LLAMA_MODEL:-qwen4}" \
   --host 127.0.0.1 --port "${LLAMA_PORT:-8080}" \
   -c "${LLAMA_CTX:-32768}" \
-  -ngl 99 --flash-attn on --jinja
+  -ngl 99 --flash-attn on --jinja \
+  --reasoning-budget "${LLAMA_REASONING_BUDGET:-2048}"

@@ -1,4 +1,12 @@
-from valetd.history import PLACEHOLDER, build_thread, should_reply, split_message
+from valetd.history import (
+    EMPTY_TRUNCATED,
+    PLACEHOLDER,
+    TRUNCATED_NOTE,
+    build_thread,
+    finalize_reply,
+    should_reply,
+    split_message,
+)
 
 ME = "UBOT"
 
@@ -59,3 +67,17 @@ def test_split_balances_code_fences():
     chunks = split_message(text, 300)
     assert len(chunks) > 1
     assert all(c.count("```") % 2 == 0 for c in chunks)
+
+
+def test_finalize_marks_truncation():
+    assert finalize_reply("abc", "length") == "abc" + TRUNCATED_NOTE
+
+
+def test_finalize_explains_empty_truncation():
+    assert finalize_reply("", "length") == EMPTY_TRUNCATED
+    assert finalize_reply(None, "length") == EMPTY_TRUNCATED
+
+
+def test_finalize_normal_and_empty():
+    assert finalize_reply(" hi ", "stop") == "hi"
+    assert finalize_reply("", "stop") == "(空の応答)"
