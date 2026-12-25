@@ -11,6 +11,7 @@ from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 
 from valetd.history import Thread, build_thread, finalize_reply, should_reply, split_message
+from valetd.kanji import to_japanese
 
 load_dotenv()
 log = logging.getLogger("valetd")
@@ -20,6 +21,7 @@ SYSTEM_PROMPT = os.getenv("SYSTEM_PROMPT", "You are a helpful assistant.")
 MAX_HISTORY = int(os.getenv("MAX_HISTORY", "30"))
 MAX_TOKENS = int(os.getenv("MAX_TOKENS", "8192"))
 LOG_CONTENT = os.getenv("LOG_CONTENT") == "1"
+FIX_SIMPLIFIED = os.getenv("FIX_SIMPLIFIED", "1") != "0"
 LANGUAGE_GUARD = os.getenv(
     "LANGUAGE_GUARD",
     "日本語で答えるときは日本語の漢字（常用漢字）だけを使い、"
@@ -79,16 +81,20 @@ def respond(channel: str, thread_ts: str, event_ts: str, say, thread: Thread | N
         )
         choice = out.choices[0]
         reply = finalize_reply(choice.message.content, choice.finish_reason)
+        fixed = 0
+        if FIX_SIMPLIFIED:
+            reply, fixed = to_japanese(reply)
         usage = out.usage
         log.info(
             "replied channel=%s thread=%s elapsed=%.1fs prompt_tokens=%s completion_tokens=%s "
-            "finish=%s",
+            "finish=%s simplified_fixed=%d",
             channel,
             thread_ts,
             time.perf_counter() - started,
             usage.prompt_tokens if usage else "?",
             usage.completion_tokens if usage else "?",
             choice.finish_reason,
+            fixed,
         )
         if LOG_CONTENT:
             log.info("content in=%r out=%r", messages[-1]["content"], reply)
