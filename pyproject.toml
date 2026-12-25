@@ -11,6 +11,7 @@ dependencies = [
 
 [project.scripts]
 valetd = "valetd.bot:main"
+valetd-post = "valetd.bot:post_main"
 
 [build-system]
 requires = ["hatchling"]
@@ -30,6 +31,8 @@ target-version = "py311"
 select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF"]
 # Japanese text legitimately uses full-width punctuation.
 allowed-confusables = ["（", "）", "：", "！", "？"]
+# random is only used for scheduling/variety, never for security.
+ignore = ["S311"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S101"]

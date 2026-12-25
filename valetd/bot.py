@@ -2,8 +2,11 @@
 
 import logging
 import os
+import random
 import sys
+import threading
 import time
+from datetime import datetime
 
 from dotenv import load_dotenv
 from openai import OpenAI
@@ -12,6 +15,7 @@ from slack_bolt.adapter.socket_mode import SocketModeHandler
 
 from valetd.history import Thread, build_thread, finalize_reply, should_reply, split_message
 from valetd.kanji import to_japanese
+from valetd.scheduler import JST, Planner, parse_hhmm, parse_window, prompt_for
 
 load_dotenv()
 log = logging.getLogger("valetd")
@@ -22,6 +26,10 @@ MAX_HISTORY = int(os.getenv("MAX_HISTORY", "30"))
 MAX_TOKENS = int(os.getenv("MAX_TOKENS", "8192"))
 LOG_CONTENT = os.getenv("LOG_CONTENT") == "1"
 FIX_SIMPLIFIED = os.getenv("FIX_SIMPLIFIED", "1") != "0"
+SCHEDULE_CHANNEL = os.getenv("SCHEDULE_CHANNEL", "")
+MORNING_TIME = parse_hhmm(os.getenv("MORNING_TIME", "08:00"))
+RANDOM_POSTS_PER_DAY = int(os.getenv("RANDOM_POSTS_PER_DAY", "2"))
+RANDOM_WINDOW = parse_window(os.getenv("RANDOM_WINDOW", "10-21"))
 LANGUAGE_GUARD = os.getenv(
     "LANGUAGE_GUARD",
     "日本語で答えるときは日本語の漢字（常用漢字）だけを使い、"
@@ -44,6 +52,7 @@ llm = OpenAI(base_url=os.getenv("LLAMA_BASE_URL", "http://127.0.0.1:8080/v1"), a
 app = App(token=os.environ["SLACK_BOT_TOKEN"])
 
 _bot_user_id: str | None = None
+_rng = random.Random()
 
 
 def bot_id() -> str:
@@ -58,18 +67,8 @@ def fetch_thread(channel: str, thread_ts: str) -> Thread:
     return build_thread(replies["messages"][-MAX_HISTORY:], bot_id(), SYSTEM_PROMPT)
 
 
-def respond(channel: str, thread_ts: str, event_ts: str, say, thread: Thread | None = None):
-    thread = thread or fetch_thread(channel, thread_ts)
-    if not should_reply(thread, event_ts):
-        log.info(
-            "skip channel=%s thread=%s event_ts=%s (stale or nothing to answer)",
-            channel,
-            thread_ts,
-            event_ts,
-        )
-        return
-    messages = thread.messages
-    placeholder = say(text="…考え中", thread_ts=thread_ts)
+def complete(messages: list[dict], tag: str) -> str:
+    """Call the LLM and return Slack-ready text (errors become a warning message)."""
     started = time.perf_counter()
     try:
         out = llm.chat.completions.create(
@@ -86,10 +85,9 @@ def respond(channel: str, thread_ts: str, event_ts: str, say, thread: Thread | N
             reply, fixed = to_japanese(reply)
         usage = out.usage
         log.info(
-            "replied channel=%s thread=%s elapsed=%.1fs prompt_tokens=%s completion_tokens=%s "
+            "replied %s elapsed=%.1fs prompt_tokens=%s completion_tokens=%s "
             "finish=%s simplified_fixed=%d",
-            channel,
-            thread_ts,
+            tag,
             time.perf_counter() - started,
             usage.prompt_tokens if usage else "?",
             usage.completion_tokens if usage else "?",
@@ -98,9 +96,24 @@ def respond(channel: str, thread_ts: str, event_ts: str, say, thread: Thread | N
         )
         if LOG_CONTENT:
             log.info("content in=%r out=%r", messages[-1]["content"], reply)
+        return reply
     except Exception as e:
-        log.exception("llm failed channel=%s thread=%s", channel, thread_ts)
-        reply = f":warning: LLM呼び出しに失敗しました: `{e}`"
+        log.exception("llm failed %s", tag)
+        return f":warning: LLM呼び出しに失敗しました: `{e}`"
+
+
+def respond(channel: str, thread_ts: str, event_ts: str, say, thread: Thread | None = None):
+    thread = thread or fetch_thread(channel, thread_ts)
+    if not should_reply(thread, event_ts):
+        log.info(
+            "skip channel=%s thread=%s event_ts=%s (stale or nothing to answer)",
+            channel,
+            thread_ts,
+            event_ts,
+        )
+        return
+    placeholder = say(text="…考え中", thread_ts=thread_ts)
+    reply = complete(thread.messages, f"channel={channel} thread={thread_ts}")
     post_reply(channel, thread_ts, placeholder["ts"], reply)
 
 
@@ -152,6 +165,65 @@ def on_message(event, say):
         respond(channel, thread_ts, event["ts"], say, thread)
 
 
+def generate_post(kind: str) -> str:
+    prompt = prompt_for(kind, datetime.now(JST), _rng)
+    messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}]
+    return complete(messages, f"scheduled={kind}")
+
+
+def post_scheduled(kind: str, channel: str):
+    text = generate_post(kind)
+    if text.startswith(":warning:"):
+        log.error("scheduled=%s not posted: generation failed", kind)
+        return
+    for chunk in split_message(text):
+        app.client.chat_postMessage(channel=channel, text=chunk)
+    log.info("posted scheduled=%s channel=%s", kind, channel)
+
+
+def run_schedule(planner: Planner, channel: str, interval: float = 30.0):
+    while True:
+        for kind in planner.due(datetime.now(JST)):
+            try:
+                post_scheduled(kind, channel)
+            except Exception:
+                log.exception("scheduled=%s failed", kind)
+        while planner.skipped:
+            log.warning("skipped scheduled=%s at %s (missed)", *_slot_info(planner.skipped.pop()))
+        time.sleep(interval)
+
+
+def _slot_info(slot) -> tuple[str, str]:
+    return slot.kind, slot.at.strftime("%Y-%m-%d %H:%M")
+
+
+def start_schedule():
+    if not SCHEDULE_CHANNEL:
+        log.info("scheduled posts disabled (SCHEDULE_CHANNEL unset)")
+        return
+    planner = Planner(MORNING_TIME, RANDOM_POSTS_PER_DAY, RANDOM_WINDOW)
+    planner.due(datetime.now(JST))  # plan today; slots already past are skipped silently
+    planner.skipped.clear()
+    for slot in planner.pending:
+        log.info("planned scheduled=%s at %s", *_slot_info(slot))
+    threading.Thread(target=run_schedule, args=(planner, SCHEDULE_CHANNEL), daemon=True).start()
+
+
+def post_main():
+    """CLI: valetd-post {morning|trivia} [--dry-run] — generate (and post) one scheduled message."""
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )
+    args = sys.argv[1:]
+    kind = next((a for a in args if a in ("morning", "trivia")), "trivia")
+    if "--dry-run" in args:
+        print(generate_post(kind))
+    elif not SCHEDULE_CHANNEL:
+        sys.exit("SCHEDULE_CHANNEL is not set")
+    else:
+        post_scheduled(kind, SCHEDULE_CHANNEL)
+
+
 def watch_connection(handler: SocketModeHandler, interval: float = 30.0, max_down: int = 4):
     """Exit when the socket stays down so the supervisor (launchd) restarts us.
 
@@ -178,6 +250,7 @@ def main():
     handler = SocketModeHandler(app, os.environ["SLACK_APP_TOKEN"])
     handler.connect()
     log.info("connected to Slack Socket Mode as %s (model=%s)", bot_id(), MODEL)
+    start_schedule()
     watch_connection(handler)
 
 

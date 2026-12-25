@@ -14,6 +14,10 @@ Slack (Socket Mode) ↔ llama.cpp (Qwen4) bridge running on this Mac.
 - `@valetd ...` in a channel → replies in thread.
 - Any message in a thread where the bot already replied → bot continues (no mention needed).
 - DMs → always replied to.
+- Scheduled posts to `SCHEDULE_CHANNEL`: a morning greeting at `MORNING_TIME` (JST) and
+  `RANDOM_POSTS_PER_DAY` trivia posts at random times within `RANDOM_WINDOW`.
+  Slots missed by more than 10 min (e.g. the Mac was asleep) are skipped.
+  Try one without posting: `uv run valetd-post trivia --dry-run`.
 
 ## 常駐運用 (launchd)
 ```sh
