@@ -48,3 +48,18 @@ def test_code_is_left_untouched():
     got, n = to_japanese(text)
     assert got == "説明:\n```python\nprint('数据')  # 数据\n```\nインライン `数据` と データ"
     assert n == 2
+
+
+def test_words_straddling_japanese_words_are_unchanged():
+    for text in [
+        "国内存在する企業",
+        "社内存続",
+        "件数据え置き",
+        "過程序盤",
+        "主人公司令官",
+    ]:
+        assert to_japanese(text) == (text, 0)
+
+
+def test_ambiguous_words_are_still_replaced_without_preceding_kanji():
+    assert to_japanese("公司の内存と数据")[0] == "会社のメモリとデータ"
