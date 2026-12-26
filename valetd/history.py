@@ -4,6 +4,8 @@ import re
 from dataclasses import dataclass
 
 PLACEHOLDER = "…考え中"
+# Marks a reply that is still being generated; such messages are not history.
+STREAMING_SUFFIX = "\n\n…(生成中)"
 
 
 _TRUNCATED_RE = re.compile(r"\s*_?\(生成上限に達したため、ここで打ち切られました\)_?")
@@ -32,6 +34,8 @@ def build_thread(slack_messages: list[dict], me: str, system_prompt: str) -> Thr
     participated, latest_user_ts = False, None
     for m in slack_messages:
         text = re.sub(rf"<@{me}>\s*", "", m.get("text", "")).strip()
+        if m.get("user") == me and text.endswith(STREAMING_SUFFIX.strip()):
+            continue
         if m.get("user") == me:
             text = _strip_boilerplate(text)
         if not text or text == PLACEHOLDER:
