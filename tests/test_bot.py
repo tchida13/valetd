@@ -14,7 +14,7 @@ def test_mention_replies_in_thread(env):
     env.slack.replies = [msg("1.0", "U1", "<@UBOT> hi")]
     bot.on_mention(event(text="<@UBOT> hi"), env.say)
     assert env.say.calls[0]["thread_ts"] == "1.0"
-    assert env.slack.of("update")[0]["text"] == "answer"
+    assert env.slack.of("update")[0]["markdown_text"] == "answer"
 
 
 def test_channel_message_outside_thread_is_ignored(env):

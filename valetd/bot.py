@@ -34,6 +34,9 @@ REPLYABLE_SUBTYPES = (None, "file_share", "thread_broadcast")
 
 STATE_DIR = Path(__file__).resolve().parent.parent / "state"
 
+# Slack accepts 12,000 characters of markdown_text; leave some margin.
+MARKDOWN_LIMIT = 11000
+
 _bot_user_id: str | None = None
 _rng = random.Random()
 
@@ -152,11 +155,11 @@ def respond(channel: str, thread_ts: str | None, event_ts: str, say, thread: Thr
 
 def post_reply(channel: str, thread_ts: str | None, placeholder_ts: str, reply: str):
     """Replace the placeholder with the first chunk and post the rest in the same thread."""
-    first, *rest = split_message(reply)
+    first, *rest = split_message(reply, MARKDOWN_LIMIT)
     try:
-        app.client.chat_update(channel=channel, ts=placeholder_ts, text=first)
+        app.client.chat_update(channel=channel, ts=placeholder_ts, markdown_text=first)
         for chunk in rest:
-            app.client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=chunk)
+            app.client.chat_postMessage(channel=channel, thread_ts=thread_ts, markdown_text=chunk)
     except Exception as e:
         log.exception("slack post failed channel=%s thread=%s", channel, thread_ts)
         app.client.chat_update(
@@ -226,8 +229,8 @@ def post_scheduled(kind: str, channel: str):
     if text is None:
         log.error("scheduled=%s not posted: all attempts rejected", kind)
         return
-    for chunk in split_message(text):
-        app.client.chat_postMessage(channel=channel, text=chunk)
+    for chunk in split_message(text, MARKDOWN_LIMIT):
+        app.client.chat_postMessage(channel=channel, markdown_text=chunk)
     log.info("posted scheduled=%s channel=%s", kind, channel)
 
 
