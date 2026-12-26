@@ -6,6 +6,7 @@ import random
 import sys
 import threading
 import time
+from collections import deque
 from datetime import datetime
 
 from dotenv import load_dotenv
@@ -48,9 +49,30 @@ def bot_id() -> str:
     return _bot_user_id
 
 
+def fetch_replies(channel: str, thread_ts: str) -> list[dict]:
+    """The thread's parent and newest replies, at most cfg.max_history messages.
+
+    conversations.replies pages from the oldest message, so every page has to be read.
+    """
+    parent: list[dict] = []
+    latest: deque[dict] = deque(maxlen=max(cfg.max_history - 1, 1))
+    cursor = None
+    while True:
+        page = app.client.conversations_replies(
+            channel=channel, ts=thread_ts, limit=200, cursor=cursor
+        )
+        for message in page["messages"]:
+            if message.get("ts") == thread_ts:
+                parent = [message]
+            else:
+                latest.append(message)
+        cursor = (page.get("response_metadata") or {}).get("next_cursor")
+        if not cursor:
+            return parent + list(latest)
+
+
 def fetch_thread(channel: str, thread_ts: str) -> Thread:
-    replies = app.client.conversations_replies(channel=channel, ts=thread_ts, limit=cfg.max_history)
-    return build_thread(replies["messages"][-cfg.max_history :], bot_id(), cfg.system_prompt)
+    return build_thread(fetch_replies(channel, thread_ts), bot_id(), cfg.system_prompt)
 
 
 def complete(messages: list[dict], tag: str) -> str:

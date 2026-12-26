@@ -48,3 +48,21 @@ def test_config_from_env():
     cfg = Config.from_env({"SYSTEM_PROMPT": "p", "LANGUAGE_GUARD": "", "MAX_HISTORY": "5"})
     assert (cfg.system_prompt, cfg.max_history, cfg.sampling["temperature"]) == ("p", 5, 0.7)
     assert Config.from_env({}).system_prompt.startswith("You are a helpful assistant.\n")
+
+
+def test_long_thread_keeps_parent_and_newest_messages(env, monkeypatch):
+    thread = [msg(f"{i}.0", "U1", f"m{i}") for i in range(1, 451)]
+
+    def replies(channel, ts, limit, cursor):
+        start = int(cursor or 0)
+        more = str(start + limit) if start + limit < len(thread) else ""
+        return {
+            "messages": thread[start : start + limit],
+            "response_metadata": {"next_cursor": more},
+        }
+
+    monkeypatch.setattr(env.slack, "conversations_replies", replies)
+    got = bot.fetch_replies("C1", "1.0")
+    assert len(got) == 30
+    assert [m["text"] for m in got[:2]] == ["m1", "m422"]
+    assert got[-1]["text"] == "m450"
