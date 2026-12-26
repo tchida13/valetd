@@ -1,5 +1,6 @@
 """Slack Socket Mode bot that talks to a local llama.cpp server."""
 
+import json
 import logging
 import os
 import random
@@ -16,7 +17,7 @@ from openai import OpenAI
 from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 
-from valetd import trivia_log
+from valetd import search, trivia_log
 from valetd.attachments import MARKER, download, inline_files
 from valetd.config import Config
 from valetd.history import (
@@ -50,6 +51,8 @@ MARKDOWN_LIMIT = 11000
 
 # Seconds between preview updates, well within chat.update's rate limit.
 STREAM_INTERVAL = 3.0
+MAX_SEARCHES = 3
+NO_UNFURL = {"unfurl_links": False, "unfurl_media": False}
 
 REGENERATE, DELETE = "repeat", "wastebasket"
 
@@ -126,8 +129,13 @@ def fetch_dm(channel: str, event_ts: str) -> Thread:
     return to_thread(history["messages"][::-1])
 
 
-def request_completion(messages: list[dict], on_partial: Callable[[str], None] | None):
-    """Return (content, finish_reason, usage), streaming when a partial callback is given."""
+def request_completion(
+    messages: list[dict], on_partial: Callable[[str], None] | None, tools: list | None = None
+):
+    """Return (content, finish_reason, usage, tool_calls).
+
+    Streams when a partial callback is given; tools are only supported while streaming.
+    """
     params = dict(
         model=cfg.model,
         messages=messages,
@@ -138,7 +146,10 @@ def request_completion(messages: list[dict], on_partial: Callable[[str], None] |
     if on_partial is None:
         out = llm.chat.completions.create(**params)
         choice = out.choices[0]
-        return choice.message.content, choice.finish_reason, out.usage
+        return choice.message.content, choice.finish_reason, out.usage, []
+    if tools:
+        params["tools"] = tools
+    calls: dict[int, dict] = {}
     parts: list[str] = []
     finish_reason = usage = None
     shown_at = time.monotonic()
@@ -150,12 +161,73 @@ def request_completion(messages: list[dict], on_partial: Callable[[str], None] |
         if not chunk.choices:
             continue
         finish_reason = chunk.choices[0].finish_reason or finish_reason
+        for delta in chunk.choices[0].delta.tool_calls or []:
+            call = calls.setdefault(delta.index, {"id": "", "name": "", "arguments": ""})
+            call["id"] = delta.id or call["id"]
+            if delta.function:
+                call["name"] += delta.function.name or ""
+                call["arguments"] += delta.function.arguments or ""
         if piece := chunk.choices[0].delta.content:
             parts.append(piece)
             if time.monotonic() - shown_at >= STREAM_INTERVAL:
                 on_partial("".join(parts))
                 shown_at = time.monotonic()
-    return "".join(parts), finish_reason, usage
+    return "".join(parts), finish_reason, usage, [calls[i] for i in sorted(calls)]
+
+
+def run_search(call: dict, sources: list[str]) -> str:
+    """Execute one tool call, collecting source URLs; failures are reported to the model."""
+    try:
+        if call["name"] != "web_search":
+            return "そのツールはありません。"
+        query = json.loads(call["arguments"])["query"]
+        if cfg.log_content:
+            log.info("search query=%r", query)
+        results = search.brave_search(query, cfg.brave_api_key)
+    except Exception as e:  # the message may contain the query, so log only the type
+        log.warning("search failed: %s", type(e).__name__)
+        return "検索に失敗しました。検索せずに分かる範囲で答えてください。"
+    log.info("search results=%d", len(results))
+    sources.extend(r["url"] for r in results[:2] if r["url"] not in sources)
+    return search.format_results(results)
+
+
+def generate(messages: list[dict], on_partial: Callable[[str], None] | None):
+    """Run the model, letting conversation replies search the web when a key is configured.
+
+    Returns (content, finish_reason, usage, source_urls).
+    """
+    sources: list[str] = []
+    if on_partial is None or not cfg.brave_api_key:
+        return *request_completion(messages, on_partial)[:3], sources
+    chat, searches = list(messages), 0
+    while True:
+        tools = [search.tool(datetime.now(JST).date())] if searches < MAX_SEARCHES else None
+        content, finish_reason, usage, calls = request_completion(chat, on_partial, tools)
+        if not calls or tools is None:
+            return content, finish_reason, usage, sources
+        chat.append(
+            {
+                "role": "assistant",
+                "content": content or "",
+                "tool_calls": [
+                    {
+                        "id": c["id"],
+                        "type": "function",
+                        "function": {"name": c["name"], "arguments": c["arguments"]},
+                    }
+                    for c in calls
+                ],
+            }
+        )
+        for call in calls:
+            searches += 1
+            result = (
+                run_search(call, sources)
+                if searches <= MAX_SEARCHES
+                else "検索回数の上限に達しました。"
+            )
+            chat.append({"role": "tool", "tool_call_id": call["id"], "content": result})
 
 
 def clean_reply(text: str) -> tuple[str, int]:
@@ -186,8 +258,11 @@ def complete(
     """Call the LLM and return Slack-ready text (errors become a warning message)."""
     started = time.perf_counter()
     try:
-        content, finish_reason, usage = request_completion(messages, on_partial)
+        content, finish_reason, usage, sources = generate(messages, on_partial)
         reply, fixed = clean_reply(finalize_reply(content, finish_reason))
+        sources = [url for url in sources if url not in reply][:5]
+        if sources:
+            reply += "\n\n参考:\n" + "\n".join(f"- {url}" for url in sources)
         log.info(
             "replied %s elapsed=%.1fs prompt_tokens=%s completion_tokens=%s "
             "finish=%s simplified_fixed=%d",
@@ -217,7 +292,7 @@ def respond(channel: str, thread_ts: str | None, event_ts: str, say, thread: Thr
             event_ts,
         )
         return
-    placeholder = say(text="…考え中", thread_ts=thread_ts)
+    placeholder = say(text=PLACEHOLDER, thread_ts=thread_ts, **NO_UNFURL)
     reply = complete(
         thread.messages,
         f"channel={channel} thread={thread_ts}",
@@ -232,7 +307,9 @@ def post_reply(channel: str, thread_ts: str | None, placeholder_ts: str, reply: 
     try:
         app.client.chat_update(channel=channel, ts=placeholder_ts, markdown_text=first)
         for chunk in rest:
-            app.client.chat_postMessage(channel=channel, thread_ts=thread_ts, markdown_text=chunk)
+            app.client.chat_postMessage(
+                channel=channel, thread_ts=thread_ts, markdown_text=chunk, **NO_UNFURL
+            )
     except Exception as e:
         log.exception("slack post failed channel=%s thread=%s", channel, thread_ts)
         app.client.chat_update(
