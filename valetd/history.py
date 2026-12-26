@@ -6,6 +6,9 @@ from dataclasses import dataclass
 PLACEHOLDER = "…考え中"
 
 
+_TRUNCATED_RE = re.compile(r"\s*_?\(生成上限に達したため、ここで打ち切られました\)_?")
+
+
 @dataclass
 class Thread:
     messages: list[dict]  # chat messages incl. system prompt
@@ -17,11 +20,20 @@ class Thread:
         return self.messages[-1]["role"] == "user"
 
 
+def _strip_boilerplate(text: str) -> str:
+    """Drop the bot's own notices so the model does not see them as things it said."""
+    if text.startswith((":warning:", "⚠", "(空の応答)")):
+        return ""
+    return _TRUNCATED_RE.sub("", text).strip()
+
+
 def build_thread(slack_messages: list[dict], me: str, system_prompt: str) -> Thread:
     msgs: list[dict] = [{"role": "system", "content": system_prompt}]
     participated, latest_user_ts = False, None
     for m in slack_messages:
         text = re.sub(rf"<@{me}>\s*", "", m.get("text", "")).strip()
+        if m.get("user") == me:
+            text = _strip_boilerplate(text)
         if not text or text == PLACEHOLDER:
             continue
         if m.get("user") == me:
