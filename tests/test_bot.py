@@ -53,7 +53,7 @@ def test_config_from_env():
 def test_long_thread_keeps_parent_and_newest_messages(env, monkeypatch):
     thread = [msg(f"{i}.0", "U1", f"m{i}") for i in range(1, 451)]
 
-    def replies(channel, ts, limit, cursor):
+    def replies(channel, ts, limit, cursor, latest):
         start = int(cursor or 0)
         more = str(start + limit) if start + limit < len(thread) else ""
         return {

@@ -17,6 +17,7 @@ oauth_config:
       - groups:history
       - im:history
       - mpim:history
+      - reactions:read
 settings:
   event_subscriptions:
     bot_events:
@@ -25,6 +26,7 @@ settings:
       - message.groups
       - message.im
       - message.mpim
+      - reaction_added
   interactivity:
     is_enabled: false
   org_deploy_enabled: false

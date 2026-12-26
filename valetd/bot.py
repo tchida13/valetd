@@ -18,7 +18,14 @@ from slack_bolt.adapter.socket_mode import SocketModeHandler
 from valetd import trivia_log
 from valetd.attachments import MARKER, download, inline_files
 from valetd.config import Config
-from valetd.history import Thread, build_thread, finalize_reply, should_reply, split_message
+from valetd.history import (
+    PLACEHOLDER,
+    Thread,
+    build_thread,
+    finalize_reply,
+    should_reply,
+    split_message,
+)
 from valetd.kanji import to_japanese
 from valetd.quality import looks_broken
 from valetd.sanitize import defuse_mentions
@@ -39,6 +46,10 @@ STATE_DIR = Path(__file__).resolve().parent.parent / "state"
 # Slack accepts 12,000 characters of markdown_text; leave some margin.
 MARKDOWN_LIMIT = 11000
 
+REGENERATE, DELETE = "repeat", "wastebasket"
+
+_regenerating: set[str] = set()
+_regenerating_lock = threading.Lock()
 _bot_user_id: str | None = None
 _rng = random.Random()
 
@@ -59,6 +70,7 @@ def setup() -> None:
     app = App(token=os.environ["SLACK_BOT_TOKEN"])
     app.event("app_mention")(on_mention)
     app.event("message")(on_message)
+    app.event("reaction_added")(on_reaction)
 
 
 def bot_id() -> str:
@@ -73,7 +85,7 @@ def to_thread(messages: list[dict]) -> Thread:
     return build_thread(messages, bot_id(), cfg.system_prompt)
 
 
-def fetch_replies(channel: str, thread_ts: str) -> list[dict]:
+def fetch_replies(channel: str, thread_ts: str, latest_ts: str | None = None) -> list[dict]:
     """The thread's parent and newest replies, at most cfg.max_history messages.
 
     conversations.replies pages from the oldest message, so every page has to be read.
@@ -83,7 +95,7 @@ def fetch_replies(channel: str, thread_ts: str) -> list[dict]:
     cursor = None
     while True:
         page = app.client.conversations_replies(
-            channel=channel, ts=thread_ts, limit=200, cursor=cursor
+            channel=channel, ts=thread_ts, limit=200, cursor=cursor, latest=latest_ts
         )
         for message in page["messages"]:
             if message.get("ts") == thread_ts:
@@ -211,6 +223,78 @@ def on_message(event, say):
             event.get("user"),
         )
         respond(channel, thread_ts, event["ts"], say, thread)
+
+
+def find_message(channel: str, ts: str) -> dict | None:
+    found = app.client.conversations_replies(channel=channel, ts=ts, limit=1)["messages"]
+    return next((m for m in found if m["ts"] == ts), None)
+
+
+def messages_before(channel: str, target: dict) -> list[dict]:
+    """The conversation leading up to one of the bot's messages."""
+    ts, thread_ts = target["ts"], target.get("thread_ts")
+    if thread_ts and thread_ts != ts:
+        earlier = fetch_replies(channel, thread_ts, latest_ts=ts)
+    elif channel.startswith("D"):
+        history = app.client.conversations_history(
+            channel=channel,
+            latest=ts,
+            oldest=str(float(ts) - cfg.dm_history_hours * 3600),
+            limit=cfg.max_history,
+        )
+        earlier = history["messages"][::-1]
+    else:
+        return []  # a scheduled post
+    return [m for m in earlier if float(m["ts"]) < float(ts)]
+
+
+def regenerate(channel: str, target: dict, before: list[dict]):
+    # Earlier chunks of a split reply are not part of the question.
+    while before and before[-1].get("user") == bot_id():
+        before = before[:-1]
+    thread = to_thread(before)
+    if not thread.ends_with_user:
+        return
+    ts, thread_ts = target["ts"], target.get("thread_ts")
+    app.client.chat_update(channel=channel, ts=ts, markdown_text=PLACEHOLDER)
+    reply = complete(thread.messages, f"channel={channel} regenerate={ts}")
+    post_reply(channel, thread_ts, ts, reply)
+
+
+def on_reaction(event):
+    """🔁 regenerates and 🗑️ deletes a bot message.
+
+    Only the person the reply answers may do so; posts nobody asked for are open to anyone.
+    """
+    item, action = event.get("item", {}), event.get("reaction")
+    if action not in (REGENERATE, DELETE) or item.get("type") != "message":
+        return
+    if event.get("item_user") != bot_id():
+        return
+    channel, ts = item["channel"], item["ts"]
+    target = find_message(channel, ts)
+    if target is None:
+        return
+    before = messages_before(channel, target)
+    asker = next(
+        (m["user"] for m in reversed(before) if m.get("user") != bot_id() and not m.get("bot_id")),
+        None,
+    )
+    if asker and event.get("user") != asker:
+        log.info("reaction ignored channel=%s ts=%s user=%s", channel, ts, event.get("user"))
+        return
+    log.info("event=reaction action=%s channel=%s ts=%s", action, channel, ts)
+    if action == DELETE:
+        app.client.chat_delete(channel=channel, ts=ts)
+    elif asker:
+        with _regenerating_lock:
+            if ts in _regenerating:
+                return
+            _regenerating.add(ts)
+        try:
+            regenerate(channel, target, before)
+        finally:
+            _regenerating.discard(ts)
 
 
 def generate_post(kind: str, attempts: int = 3) -> str | None:
