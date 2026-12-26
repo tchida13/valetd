@@ -15,6 +15,7 @@ from slack_bolt.adapter.socket_mode import SocketModeHandler
 
 from valetd.history import Thread, build_thread, finalize_reply, should_reply, split_message
 from valetd.kanji import to_japanese
+from valetd.quality import looks_broken
 from valetd.scheduler import JST, Planner, parse_hhmm, parse_window, prompt_for
 
 load_dotenv()
@@ -165,16 +166,29 @@ def on_message(event, say):
         respond(channel, thread_ts, event["ts"], say, thread)
 
 
-def generate_post(kind: str) -> str:
-    prompt = prompt_for(kind, datetime.now(JST), _rng)
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}]
-    return complete(messages, f"scheduled={kind}")
+def generate_post(kind: str, attempts: int = 3) -> str | None:
+    """Generate a scheduled post, regenerating broken output; None if every attempt fails."""
+    for attempt in range(1, attempts + 1):
+        prompt = prompt_for(kind, datetime.now(JST), _rng)
+        messages = [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": prompt},
+        ]
+        text = complete(messages, f"scheduled={kind} attempt={attempt}")
+        if text.startswith(":warning:"):
+            reason = "generation_failed"
+        else:
+            reason = looks_broken(text)
+            if reason is None:
+                return text
+        log.warning("scheduled=%s attempt=%d rejected: %s", kind, attempt, reason)
+    return None
 
 
 def post_scheduled(kind: str, channel: str):
     text = generate_post(kind)
-    if text.startswith(":warning:"):
-        log.error("scheduled=%s not posted: generation failed", kind)
+    if text is None:
+        log.error("scheduled=%s not posted: all attempts rejected", kind)
         return
     for chunk in split_message(text):
         app.client.chat_postMessage(channel=channel, text=chunk)
@@ -217,7 +231,7 @@ def post_main():
     args = sys.argv[1:]
     kind = next((a for a in args if a in ("morning", "trivia")), "trivia")
     if "--dry-run" in args:
-        print(generate_post(kind))
+        print(generate_post(kind) or "(all attempts rejected)")
     elif not SCHEDULE_CHANNEL:
         sys.exit("SCHEDULE_CHANNEL is not set")
     else:
