@@ -16,6 +16,7 @@ from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 
 from valetd import trivia_log
+from valetd.attachments import MARKER, download, inline_files
 from valetd.config import Config
 from valetd.history import Thread, build_thread, finalize_reply, should_reply, split_message
 from valetd.kanji import to_japanese
@@ -67,6 +68,11 @@ def bot_id() -> str:
     return _bot_user_id
 
 
+def to_thread(messages: list[dict]) -> Thread:
+    messages = inline_files(messages, lambda url: download(url, app.client.token))
+    return build_thread(messages, bot_id(), cfg.system_prompt)
+
+
 def fetch_replies(channel: str, thread_ts: str) -> list[dict]:
     """The thread's parent and newest replies, at most cfg.max_history messages.
 
@@ -90,7 +96,7 @@ def fetch_replies(channel: str, thread_ts: str) -> list[dict]:
 
 
 def fetch_thread(channel: str, thread_ts: str) -> Thread:
-    return build_thread(fetch_replies(channel, thread_ts), bot_id(), cfg.system_prompt)
+    return to_thread(fetch_replies(channel, thread_ts))
 
 
 def fetch_dm(channel: str, event_ts: str) -> Thread:
@@ -100,7 +106,7 @@ def fetch_dm(channel: str, event_ts: str) -> Thread:
         oldest=str(float(event_ts) - cfg.dm_history_hours * 3600),
         limit=cfg.max_history,
     )
-    return build_thread(history["messages"][::-1], bot_id(), cfg.system_prompt)
+    return to_thread(history["messages"][::-1])
 
 
 def complete(messages: list[dict], tag: str) -> str:
@@ -131,7 +137,8 @@ def complete(messages: list[dict], tag: str) -> str:
             choice.finish_reason,
             fixed,
         )
-        if cfg.log_content:
+        # Attached file contents must never reach the log.
+        if cfg.log_content and not any(MARKER in m["content"] for m in messages[1:]):
             log.info("content in=%r out=%r", messages[-1]["content"], reply)
         return reply
     except Exception as e:
