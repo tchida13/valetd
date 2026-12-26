@@ -1,0 +1,57 @@
+"""Settings read from environment variables (no I/O at import time)."""
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import time
+
+from valetd.scheduler import parse_hhmm, parse_window
+
+DEFAULT_LANGUAGE_GUARD = (
+    "日本語で答えるときは日本語の漢字（常用漢字）だけを使い、"
+    "中国語の簡体字・繁体字を混ぜないでください。"
+)
+
+
+@dataclass(frozen=True)
+class Config:
+    model: str = "qwen4"
+    base_url: str = "http://127.0.0.1:8080/v1"
+    system_prompt: str = "You are a helpful assistant."
+    max_history: int = 30
+    max_tokens: int = 8192
+    log_content: bool = False
+    fix_simplified: bool = True
+    # Sampling (llama.cpp's own defaults otherwise; Qwen drifts into Chinese at temperature 1.0).
+    sampling: dict = field(default_factory=dict)
+    extra_sampling: dict = field(default_factory=dict)
+    schedule_channel: str = ""
+    morning_time: time = time(8, 0)
+    random_posts_per_day: int = 2
+    random_window: tuple[int, int] = (10, 21)
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str]) -> "Config":
+        prompt = env.get("SYSTEM_PROMPT", cls.system_prompt)
+        guard = env.get("LANGUAGE_GUARD", DEFAULT_LANGUAGE_GUARD)
+        return cls(
+            model=env.get("LLAMA_MODEL", cls.model),
+            base_url=env.get("LLAMA_BASE_URL", cls.base_url),
+            system_prompt=f"{prompt}\n{guard}" if guard else prompt,
+            max_history=int(env.get("MAX_HISTORY", cls.max_history)),
+            max_tokens=int(env.get("MAX_TOKENS", cls.max_tokens)),
+            log_content=env.get("LOG_CONTENT") == "1",
+            fix_simplified=env.get("FIX_SIMPLIFIED", "1") != "0",
+            sampling={
+                "temperature": float(env.get("TEMPERATURE", "0.7")),
+                "top_p": float(env.get("TOP_P", "0.8")),
+                "presence_penalty": float(env.get("PRESENCE_PENALTY", "0")),
+            },
+            extra_sampling={
+                "top_k": int(env.get("TOP_K", "20")),
+                "min_p": float(env.get("MIN_P", "0")),
+            },
+            schedule_channel=env.get("SCHEDULE_CHANNEL", ""),
+            morning_time=parse_hhmm(env.get("MORNING_TIME", "08:00")),
+            random_posts_per_day=int(env.get("RANDOM_POSTS_PER_DAY", cls.random_posts_per_day)),
+            random_window=parse_window(env.get("RANDOM_WINDOW", "10-21")),
+        )
