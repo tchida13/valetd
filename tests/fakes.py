@@ -15,6 +15,10 @@ class FakeSlack:
         self.calls.append(("replies", kw))
         return {"messages": self.replies}
 
+    def conversations_history(self, **kw):
+        self.calls.append(("history", kw))
+        return {"messages": self.replies[::-1]}  # Slack returns newest first
+
     def chat_update(self, **kw):
         self.calls.append(("update", kw))
         return {"ok": True}
