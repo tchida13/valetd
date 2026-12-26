@@ -1,31 +1,190 @@
 # valetd
 
-Slack (Socket Mode) ↔ llama.cpp (Qwen4) bridge running on this Mac.
+Mac 上の llama.cpp で動かすローカル LLM (Qwen4) と、Slack をつなぐボット。
+Slack の Socket Mode で接続するため、公開 URL やサーバーは不要。
 
-## Setup
-1. https://api.slack.com/apps → *Create New App → From manifest* → paste `slack-manifest.yml`.
-2. Install to workspace → copy **Bot token** (`xoxb-`). *Basic Information → App-Level Tokens* → create with `connections:write` (`xapp-`).
-3. `cp .env.example .env` and fill both tokens.
-4. Terminal A: `scripts/run_llama.sh`  (check: `curl localhost:8080/v1/models`)
-5. Terminal B: `uv run valetd`
-6. Invite the bot to a channel (`/invite @valetd`) and mention it.
+- メンション・DM・スレッドでの会話に応答する
+- 朝の挨拶と、偉人の豆知識の呟きを定期投稿する
+- 推論はすべてローカル (`127.0.0.1`) で完結し、会話内容は外部の LLM API に送られない
 
-## Behaviour
-- `@valetd ...` in a channel → replies in thread.
-- Any message in a thread where the bot already replied → bot continues (no mention needed).
-- DMs → always replied to.
-- Scheduled posts to `SCHEDULE_CHANNEL`: a morning greeting at `MORNING_TIME` (JST) and
-  `RANDOM_POSTS_PER_DAY` trivia posts at random times within `RANDOM_WINDOW`.
-  Slots missed by more than 10 min (e.g. the Mac was asleep) are skipped.
-  Try one without posting: `uv run valetd-post trivia --dry-run`.
+## 構成
+
+```
+Slack ──(Socket Mode / WebSocket)── valetd (Python, slack-bolt)
+                                       │  OpenAI 互換 API
+                                       ▼
+                                 llama-server (llama.cpp)
+                                 Qwen4-35B-A3B (GGUF, Q4_K_XL)
+```
+
+| パス | 役割 |
+|---|---|
+| `valetd/bot.py` | Slack のイベント処理、LLM 呼び出し、定期投稿スレッド、接続監視 |
+| `valetd/history.py` | スレッド → チャット履歴の変換、応答要否の判定、長文分割、打ち切りの明示 |
+| `valetd/kanji.py` | 応答中の中国語簡体字を日本語表記に置換 |
+| `valetd/quality.py` | 定期投稿の検査 (中国語の定型句、モデルの自己訂正の独り言) |
+| `valetd/scheduler.py` | 定期投稿の予定計算とプロンプト |
+| `scripts/run_llama.sh` | llama-server の起動 |
+| `scripts/install-launchd.sh` | llama-server とボットの常駐化 |
+| `slack-manifest.yml` | Slack アプリのマニフェスト (権限・イベント) |
+
+## 必要なもの
+
+- Apple Silicon Mac (メモリ 48GB 以上を推奨。モデルだけで約 36GB を使う)
+- [Homebrew](https://brew.sh/) で `llama.cpp` と `uv`
+- Hugging Face のキャッシュにあるモデル `unsloth/Qwen4-35B-A3B-GGUF` (`UD-Q4_K_XL`)
+  - 別の場所の GGUF を使う場合は `.env` の `LLAMA_GGUF` にパスを書く
+
+## セットアップ
+
+1. **Slack アプリを作る**
+   - https://api.slack.com/apps → *Create New App* → *From a manifest* → `slack-manifest.yml` を貼り付ける
+   - *Install to Workspace* → **Bot User OAuth Token** (`xoxb-`) を控える
+   - *Basic Information* → *App-Level Tokens* → `connections:write` 付きで作成し、トークン (`xapp-`) を控える
+2. **設定ファイルを作る**
+   ```sh
+   cp .env.example .env   # 2 つのトークンを書き込む
+   uv sync
+   ```
+3. **起動する** (お試し。常駐させる場合は「常駐運用」を参照)
+   ```sh
+   scripts/run_llama.sh          # ターミナル A。curl localhost:8080/health が ok になるまで待つ
+   uv run valetd                 # ターミナル B
+   ```
+4. **Slack で話しかける**: チャンネルで `/invite @<ボットの表示名>` し、メンションする
+
+## 動作
+
+### 会話
+| きっかけ | 動作 |
+|---|---|
+| チャンネルでメンション | スレッドで返信 |
+| ボットが返信済みのスレッドへの書き込み | メンションなしで返信を続ける |
+| DM | 常に返信 |
+
+- 返信は「…考え中」を投稿し、生成後にその投稿を書き換える
+- スレッドの履歴 (最大 `MAX_HISTORY` 件) を文脈として渡す
+- 3000 文字を超える返信は複数のメッセージに分割する (コードブロックは分割位置で閉じて開き直す)
+- 生成上限に達して途中で切れた場合は、末尾にその旨を明記する
+- より新しい発言がスレッドにある古いイベント (再接続時の再送など) には返信しない
+
+### 定期投稿
+`SCHEDULE_CHANNEL` を設定すると有効になる。
+
+| 種類 | 時刻 | 内容 |
+|---|---|---|
+| 朝の挨拶 | 毎日 `MORNING_TIME` (JST) | 曜日を踏まえた短い挨拶 |
+| 呟き | 1 日 `RANDOM_POSTS_PER_DAY` 回、`RANDOM_WINDOW` 内のランダムな時刻 | 哲学・科学などの偉人の豆知識 |
+
+- 予定は起動時と日付が変わったときに決まり、`logs/bot.log` に `planned ...` として出る
+- 予定時刻を 10 分以上過ぎた枠 (Mac のスリープ中など) は、遅れて投稿せずに飛ばす
+- 生成結果を検査し、中国語の定型句やモデルの書き直しの独り言 (`Draft:`、`wait` など) があれば作り直す。3 回とも不合格なら投稿しない
+- 1 件だけ試す: `uv run valetd-post trivia --dry-run` (`--dry-run` を外すと実際に投稿する。`morning` も指定可)
+
+### 日本語の品質対策
+Qwen は日本語の文章に中国語の簡体字を混ぜることがある。次の順で抑えている。
+
+1. システムプロンプトでの言語の指示
+2. サンプリング設定 (`TEMPERATURE` を既定 0.7 に下げる)
+3. 出力後の置換 (`FIX_SIMPLIFIED`)。日本語で使わない字 (Shift_JIS に含まれない字) だけを置換し、正しい日本語とコードは変えない
+4. 定期投稿のみ、投稿前の検査と作り直し
+
+事実の誤り (年号・人名など) はモデルの限界で、設定では防げない。
+
+## 設定 (`.env`)
+
+`.env` は git 管理外。変更後はボットの再起動で反映される (llama-server の項目は llama-server の再起動)。
+
+### Slack
+| 変数 | 既定 | 説明 |
+|---|---|---|
+| `SLACK_BOT_TOKEN` | (必須) | Bot User OAuth Token (`xoxb-`) |
+| `SLACK_APP_TOKEN` | (必須) | App-Level Token (`xapp-`、`connections:write`) |
+
+### llama-server
+| 変数 | 既定 | 説明 |
+|---|---|---|
+| `LLAMA_BASE_URL` | `http://127.0.0.1:8080/v1` | ボットが接続する API |
+| `LLAMA_MODEL` | `qwen4` | モデルの別名 |
+| `LLAMA_PORT` | `8080` | 待ち受けポート |
+| `LLAMA_CTX` | `32768` | コンテキスト長 |
+| `LLAMA_REASONING_BUDGET` | `2048` | 推論 (thinking) に使うトークンの上限。`-1` で無制限 |
+| `LLAMA_GGUF` | Hugging Face キャッシュ内の Qwen4 | 使う GGUF ファイルのパス |
+
+### 応答
+| 変数 | 既定 | 説明 |
+|---|---|---|
+| `SYSTEM_PROMPT` | `You are a helpful assistant.` | システムプロンプト。複数行はダブルクォートで囲む |
+| `LANGUAGE_GUARD` | 簡体字を使わない指示 | システムプロンプトの末尾に追記する文。空にすると無効 |
+| `MAX_HISTORY` | `30` | 文脈に含めるスレッドのメッセージ数 |
+| `MAX_TOKENS` | `8192` | 1 回の生成の上限 (推論を含む) |
+| `FIX_SIMPLIFIED` | `1` | 簡体字の置換。`0` で無効 |
+| `LOG_CONTENT` | `0` | `1` でメッセージ本文もログに出す |
+
+### サンプリング
+| 変数 | 既定 |
+|---|---|
+| `TEMPERATURE` | `0.7` |
+| `TOP_P` | `0.8` |
+| `TOP_K` | `20` |
+| `MIN_P` | `0` |
+| `PRESENCE_PENALTY` | `0` |
+
+### 定期投稿
+| 変数 | 既定 | 説明 |
+|---|---|---|
+| `SCHEDULE_CHANNEL` | (空 = 無効) | 投稿先のチャンネル ID (`C` で始まる。Slack のチャンネル詳細の最下部に表示) |
+| `MORNING_TIME` | `08:00` | 朝の挨拶の時刻 (JST) |
+| `RANDOM_POSTS_PER_DAY` | `2` | 1 日の呟きの回数 |
+| `RANDOM_WINDOW` | `10-21` | 呟きを投稿する時間帯 (時、JST) |
 
 ## 常駐運用 (launchd)
+
 ```sh
-scripts/install-launchd.sh     # llama-server と bot を LaunchAgent として登録 (ログイン時に自動起動、落ちたら再起動)
-scripts/uninstall-launchd.sh   # 解除
-launchctl print gui/$(id -u)/com.valetd.bot | head   # 状態確認
-tail -f logs/bot.log logs/llama.log
+scripts/install-launchd.sh     # llama-server とボットを LaunchAgent として登録
+scripts/uninstall-launchd.sh   # 解除して停止
 ```
-- 蓋を閉じても止めない場合 (AC 電源推奨): `sudo pmset -a disablesleep 1`。戻す: `sudo pmset -a disablesleep 0`
-- Socket Mode が約2分間切れたままならボットは自ら終了し、launchd が再起動する。
-- LaunchAgent はログイン後に動く。再起動後はログインが必要 (自動ログインを設定すると無人運用できる)。
+
+- ログイン時に自動で起動し、落ちたら再起動する (`KeepAlive`)
+- Socket Mode の接続が約 2 分切れたままなら、ボットは自分で終了し launchd が再起動する
+- LaunchAgent はログイン後に動く。Mac の再起動後はログインが必要 (自動ログインを設定すれば無人で運用できる)
+- 蓋を閉じても止めない場合 (AC 電源推奨): `sudo pmset -a disablesleep 1`。戻すときは `sudo pmset -a disablesleep 0`
+
+### 状態確認・操作
+```sh
+launchctl list | grep valetd                              # PID と直近の終了コード
+curl -s localhost:8080/health                             # llama-server の死活
+tail -f logs/bot.log                                      # ボットのログ
+tail -f logs/llama.log | grep --line-buffered n_gen       # 生成の進み具合
+launchctl kickstart -k gui/$(id -u)/com.valetd.bot        # ボットを再起動 (設定変更の反映)
+launchctl kickstart -k gui/$(id -u)/com.valetd.llama      # llama-server を再起動
+```
+
+### ログの見方 (`logs/bot.log`)
+| 行 | 意味 |
+|---|---|
+| `connected to Slack Socket Mode` | 起動・再接続した |
+| `event=app_mention` / `event=dm` / `event=thread_followup` | 受信したイベント |
+| `replied ... elapsed= completion_tokens= finish= simplified_fixed=` | 生成の所要時間、トークン数、終了理由、簡体字の置換件数 |
+| `skip ... (stale or nothing to answer)` | 古いイベントなので返信しなかった |
+| `planned` / `posted` / `rejected` / `skipped scheduled=` | 定期投稿の予定、投稿、検査で作り直し、時刻超過で省略 |
+
+## トラブルシュート
+
+| 症状 | 確認すること |
+|---|---|
+| ボットが反応しない | `launchctl list \| grep valetd` で PID があるか。`logs/bot.log` に `connected` があるか。チャンネルにボットを招待したか |
+| 「LLM呼び出しに失敗しました」 | `curl localhost:8080/health`。llama-server の起動直後はモデルの読み込みに 1 分ほどかかる |
+| 返信が「生成上限に達したため…」で終わる | `MAX_TOKENS` を上げるか、`LLAMA_REASONING_BUDGET` を下げる |
+| 簡体字が混ざる | `FIX_SIMPLIFIED=1` か。置換表 (`valetd/kanji.py`) にない字は残る |
+| 定期投稿されない | `SCHEDULE_CHANNEL` が設定されているか。`logs/bot.log` の `planned` / `skipped` / `rejected` |
+
+## 開発
+
+開発フロー (Issue 起点、GitHub Flow ライト、Conventional Commits)、機密情報の扱い、コマンドは [AGENTS.md](AGENTS.md) を参照。
+
+```sh
+uv sync
+scripts/setup-hooks.sh       # git hooks (gitleaks・ruff・コミットメッセージ検査)
+uv run ruff check . && uv run ruff format --check . && uv run pytest
+```
