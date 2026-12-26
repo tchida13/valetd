@@ -20,6 +20,7 @@ Slack ──(Socket Mode / WebSocket)── valetd (Python, slack-bolt)
 | パス | 役割 |
 |---|---|
 | `valetd/bot.py` | Slack のイベント処理、LLM 呼び出し、定期投稿スレッド、接続監視 |
+| `valetd/config.py` | 環境変数の読み込み |
 | `valetd/history.py` | スレッド → チャット履歴の変換、応答要否の判定、長文分割、打ち切りの明示 |
 | `valetd/kanji.py` | 応答中の中国語簡体字を日本語表記に置換 |
 | `valetd/quality.py` | 定期投稿の検査 (中国語の定型句、モデルの自己訂正の独り言) |
