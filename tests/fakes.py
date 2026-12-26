@@ -39,9 +39,18 @@ class FakeLLM:
 
     def _create(self, **kw):
         self.requests.append(kw)
+        if kw.get("stream"):
+            return self._stream()
         message = SimpleNamespace(content=self.content, tool_calls=None)
         choice = SimpleNamespace(message=message, finish_reason=self.finish_reason)
         return SimpleNamespace(choices=[choice], usage=None)
+
+    def _stream(self):
+        for i, piece in enumerate(self.content):
+            reason = self.finish_reason if i == len(self.content) - 1 else None
+            delta = SimpleNamespace(content=piece, tool_calls=None)
+            choice = SimpleNamespace(delta=delta, finish_reason=reason)
+            yield SimpleNamespace(choices=[choice], usage=None)
 
 
 class FakeSay:

@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from valetd.attachments import MARKER, download, inline_files
 from valetd.config import Config
 from valetd.history import (
     PLACEHOLDER,
+    STREAMING_SUFFIX,
     Thread,
     build_thread,
     finalize_reply,
@@ -45,6 +47,9 @@ STATE_DIR = Path(__file__).resolve().parent.parent / "state"
 
 # Slack accepts 12,000 characters of markdown_text; leave some margin.
 MARKDOWN_LIMIT = 11000
+
+# Seconds between preview updates, well within chat.update's rate limit.
+STREAM_INTERVAL = 3.0
 
 REGENERATE, DELETE = "repeat", "wastebasket"
 
@@ -121,24 +126,68 @@ def fetch_dm(channel: str, event_ts: str) -> Thread:
     return to_thread(history["messages"][::-1])
 
 
-def complete(messages: list[dict], tag: str) -> str:
+def request_completion(messages: list[dict], on_partial: Callable[[str], None] | None):
+    """Return (content, finish_reason, usage), streaming when a partial callback is given."""
+    params = dict(
+        model=cfg.model,
+        messages=messages,
+        max_tokens=cfg.max_tokens,
+        extra_body=cfg.extra_sampling,
+        **cfg.sampling,
+    )
+    if on_partial is None:
+        out = llm.chat.completions.create(**params)
+        choice = out.choices[0]
+        return choice.message.content, choice.finish_reason, out.usage
+    parts: list[str] = []
+    finish_reason = usage = None
+    shown_at = time.monotonic()
+    stream = llm.chat.completions.create(
+        **params, stream=True, stream_options={"include_usage": True}
+    )
+    for chunk in stream:
+        usage = chunk.usage or usage
+        if not chunk.choices:
+            continue
+        finish_reason = chunk.choices[0].finish_reason or finish_reason
+        if piece := chunk.choices[0].delta.content:
+            parts.append(piece)
+            if time.monotonic() - shown_at >= STREAM_INTERVAL:
+                on_partial("".join(parts))
+                shown_at = time.monotonic()
+    return "".join(parts), finish_reason, usage
+
+
+def clean_reply(text: str) -> tuple[str, int]:
+    fixed = 0
+    if cfg.fix_simplified:
+        text, fixed = to_japanese(text)
+    return defuse_mentions(text), fixed
+
+
+def show_partial(channel: str, ts: str) -> Callable[[str], None]:
+    """Callback that rewrites the placeholder with the text generated so far."""
+
+    def show(text: str):
+        partial = clean_reply(text.strip())[0][:MARKDOWN_LIMIT]
+        if not partial:
+            return
+        try:
+            app.client.chat_update(channel=channel, ts=ts, markdown_text=partial + STREAMING_SUFFIX)
+        except Exception:  # a missed preview is harmless; the final update still follows
+            log.warning("partial update failed channel=%s ts=%s", channel, ts, exc_info=True)
+
+    return show
+
+
+def complete(
+    messages: list[dict], tag: str, on_partial: Callable[[str], None] | None = None
+) -> str:
     """Call the LLM and return Slack-ready text (errors become a warning message)."""
     started = time.perf_counter()
     try:
-        out = llm.chat.completions.create(
-            model=cfg.model,
-            messages=messages,
-            max_tokens=cfg.max_tokens,
-            extra_body=cfg.extra_sampling,
-            **cfg.sampling,
-        )
-        choice = out.choices[0]
-        reply = finalize_reply(choice.message.content, choice.finish_reason)
-        fixed = 0
-        if cfg.fix_simplified:
-            reply, fixed = to_japanese(reply)
-        reply = defuse_mentions(reply)
-        usage = out.usage
+        content, finish_reason, usage = request_completion(messages, on_partial)
+        reply, fixed = clean_reply(finalize_reply(content, finish_reason))
         log.info(
             "replied %s elapsed=%.1fs prompt_tokens=%s completion_tokens=%s "
             "finish=%s simplified_fixed=%d",
@@ -146,7 +195,7 @@ def complete(messages: list[dict], tag: str) -> str:
             time.perf_counter() - started,
             usage.prompt_tokens if usage else "?",
             usage.completion_tokens if usage else "?",
-            choice.finish_reason,
+            finish_reason,
             fixed,
         )
         # Attached file contents must never reach the log.
@@ -169,7 +218,11 @@ def respond(channel: str, thread_ts: str | None, event_ts: str, say, thread: Thr
         )
         return
     placeholder = say(text="…考え中", thread_ts=thread_ts)
-    reply = complete(thread.messages, f"channel={channel} thread={thread_ts}")
+    reply = complete(
+        thread.messages,
+        f"channel={channel} thread={thread_ts}",
+        show_partial(channel, placeholder["ts"]),
+    )
     post_reply(channel, thread_ts, placeholder["ts"], reply)
 
 
@@ -257,7 +310,9 @@ def regenerate(channel: str, target: dict, before: list[dict]):
         return
     ts, thread_ts = target["ts"], target.get("thread_ts")
     app.client.chat_update(channel=channel, ts=ts, markdown_text=PLACEHOLDER)
-    reply = complete(thread.messages, f"channel={channel} regenerate={ts}")
+    reply = complete(
+        thread.messages, f"channel={channel} regenerate={ts}", show_partial(channel, ts)
+    )
     post_reply(channel, thread_ts, ts, reply)
 
 
