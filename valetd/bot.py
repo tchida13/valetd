@@ -34,12 +34,19 @@ _bot_user_id: str | None = None
 _rng = random.Random()
 
 
+def make_llm(config: Config) -> OpenAI:
+    # No retries: retrying a hung server only multiplies the wait.
+    return OpenAI(
+        base_url=config.base_url, api_key="none", timeout=config.llm_timeout, max_retries=0
+    )
+
+
 def setup() -> None:
     """Load settings and build the Slack and LLM clients."""
     global cfg, llm, app
     load_dotenv()
     cfg = Config.from_env(os.environ)
-    llm = OpenAI(base_url=cfg.base_url, api_key="none")
+    llm = make_llm(cfg)
     app = App(token=os.environ["SLACK_BOT_TOKEN"])
     app.event("app_mention")(on_mention)
     app.event("message")(on_message)
