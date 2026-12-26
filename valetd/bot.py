@@ -18,6 +18,7 @@ from valetd.config import Config
 from valetd.history import Thread, build_thread, finalize_reply, should_reply, split_message
 from valetd.kanji import to_japanese
 from valetd.quality import looks_broken
+from valetd.sanitize import defuse_mentions
 from valetd.scheduler import JST, Planner, prompt_for
 
 log = logging.getLogger("valetd")
@@ -94,6 +95,7 @@ def complete(messages: list[dict], tag: str) -> str:
         fixed = 0
         if cfg.fix_simplified:
             reply, fixed = to_japanese(reply)
+        reply = defuse_mentions(reply)
         usage = out.usage
         log.info(
             "replied %s elapsed=%.1fs prompt_tokens=%s completion_tokens=%s "
@@ -110,7 +112,7 @@ def complete(messages: list[dict], tag: str) -> str:
         return reply
     except Exception as e:
         log.exception("llm failed %s", tag)
-        return f":warning: LLM呼び出しに失敗しました: `{e}`"
+        return defuse_mentions(f":warning: LLM呼び出しに失敗しました: `{e}`")
 
 
 def respond(channel: str, thread_ts: str, event_ts: str, say, thread: Thread | None = None):
