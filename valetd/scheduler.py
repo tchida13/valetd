@@ -1,8 +1,10 @@
 """Daily schedule for proactive posts: a morning greeting and random trivia (no Slack/LLM I/O)."""
 
+import json
 import random
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 JST = ZoneInfo("Asia/Tokyo")
@@ -74,15 +76,48 @@ class Planner:
         n_random: int,
         window: tuple[int, int],
         rng: random.Random | None = None,
+        state_path: Path | None = None,
     ):
         self.morning, self.n_random, self.window = morning, n_random, window
         self.rng = rng or random.Random()
         self.day: date | None = None
         self.pending: list[Slot] = []
         self.skipped: list[Slot] = []
+        self.state_path = state_path
+
+    def _settings(self) -> str:
+        return f"{self.morning}/{self.n_random}/{self.window}"
+
+    def restore(self, now: datetime) -> bool:
+        """Reload today's remaining slots, unless the settings changed since they were saved."""
+        if self.state_path is None:
+            return False
+        try:
+            state = json.loads(self.state_path.read_text())
+            if (state["day"], state["settings"]) != (now.date().isoformat(), self._settings()):
+                return False
+            pending = [Slot(datetime.fromisoformat(at), kind) for at, kind in state["pending"]]
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+        self.day, self.pending = now.date(), pending
+        return True
+
+    def _save(self) -> None:
+        if self.state_path is None:
+            return
+        state = {
+            "day": self.day.isoformat(),
+            "settings": self._settings(),
+            "pending": [(s.at.isoformat(), s.kind) for s in self.pending],
+        }
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.state_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state))
+        tmp.replace(self.state_path)
 
     def due(self, now: datetime) -> list[str]:
-        if self.day != now.date():
+        changed = self.day != now.date()
+        if changed:
             self.day = now.date()
             self.pending = plan_day(self.day, self.morning, self.n_random, self.window, self.rng)
         kinds = []
@@ -92,6 +127,10 @@ class Planner:
                 kinds.append(slot.kind)
             else:
                 self.skipped.append(slot)
+            changed = True
+        # Saved before posting, so a restart never posts the same slot twice.
+        if changed:
+            self._save()
         return kinds
 
 

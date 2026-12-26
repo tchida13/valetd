@@ -8,6 +8,7 @@ import threading
 import time
 from collections import deque
 from datetime import datetime
+from pathlib import Path
 
 from dotenv import load_dotenv
 from openai import OpenAI
@@ -30,6 +31,8 @@ app: App | None = None
 
 # Message subtypes that are still a person talking; edits, joins etc. are ignored.
 REPLYABLE_SUBTYPES = (None, "file_share", "thread_broadcast")
+
+STATE_DIR = Path(__file__).resolve().parent.parent / "state"
 
 _bot_user_id: str | None = None
 _rng = random.Random()
@@ -235,9 +238,15 @@ def start_schedule():
     if not cfg.schedule_channel:
         log.info("scheduled posts disabled (SCHEDULE_CHANNEL unset)")
         return
-    planner = Planner(cfg.morning_time, cfg.random_posts_per_day, cfg.random_window)
-    planner.due(datetime.now(JST))  # plan today; slots already past are skipped silently
-    planner.skipped.clear()
+    planner = Planner(
+        cfg.morning_time,
+        cfg.random_posts_per_day,
+        cfg.random_window,
+        state_path=STATE_DIR / "schedule.json",
+    )
+    if not planner.restore(datetime.now(JST)):
+        planner.due(datetime.now(JST))  # plan today; slots already past are skipped silently
+        planner.skipped.clear()
     for slot in planner.pending:
         log.info("planned scheduled=%s at %s", *_slot_info(slot))
     threading.Thread(target=run_schedule, args=(planner, cfg.schedule_channel), daemon=True).start()

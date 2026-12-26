@@ -78,6 +78,7 @@ Slack ──(Socket Mode / WebSocket)── valetd (Python, slack-bolt)
 | 朝の挨拶 | 毎日 `MORNING_TIME` (JST) | 曜日を踏まえた短い挨拶 |
 | 呟き | 1 日 `RANDOM_POSTS_PER_DAY` 回、`RANDOM_WINDOW` 内のランダムな時刻 | 哲学・科学などの偉人の豆知識 |
 
+- 当日の予定は `state/schedule.json` に保存し、再起動しても引き継ぐ (設定を変えた場合は組み直す)
 - 予定は起動時と日付が変わったときに決まり、`logs/bot.log` に `planned ...` として出る
 - 予定時刻を 10 分以上過ぎた枠 (Mac のスリープ中など) は、遅れて投稿せずに飛ばす
 - 生成結果を検査し、中国語の定型句やモデルの書き直しの独り言 (`Draft:`、`wait` など) があれば作り直す。3 回とも不合格なら投稿しない
