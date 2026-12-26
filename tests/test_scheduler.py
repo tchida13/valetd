@@ -55,6 +55,8 @@ def test_planner_replans_next_day():
 
 
 def test_prompts():
-    assert "12月26日（土曜日）" in prompt_for("morning", at(8), random.Random(0))
+    morning = prompt_for("morning", at(8), random.Random(0))
+    assert "土曜日" in morning
+    assert "12月26日" not in morning  # stating the date triggers "现在是" drift (#21)
     trivia = prompt_for("trivia", at(12), random.Random(0))
     assert any(t in trivia for t in TOPICS)
