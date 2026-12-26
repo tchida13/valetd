@@ -15,6 +15,7 @@ from openai import OpenAI
 from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 
+from valetd import trivia_log
 from valetd.config import Config
 from valetd.history import Thread, build_thread, finalize_reply, should_reply, split_message
 from valetd.kanji import to_japanese
@@ -209,6 +210,9 @@ def generate_post(kind: str, attempts: int = 3) -> str | None:
     """Generate a scheduled post, regenerating broken output; None if every attempt fails."""
     for attempt in range(1, attempts + 1):
         prompt = prompt_for(kind, datetime.now(JST), _rng)
+        recent = trivia_log.load(trivia_path()) if kind == "trivia" else []
+        if recent:
+            prompt += f"次の人物は最近取り上げたので選ばない: {'、'.join(recent)}。"
         messages = [
             {"role": "system", "content": cfg.system_prompt},
             {"role": "user", "content": prompt},
@@ -217,11 +221,29 @@ def generate_post(kind: str, attempts: int = 3) -> str | None:
         if text.startswith(":warning:"):
             reason = "generation_failed"
         else:
-            reason = looks_broken(text)
+            reason = looks_broken(text) or ("repeated_person" if _mentions(text, recent) else None)
             if reason is None:
                 return text
         log.warning("scheduled=%s attempt=%d rejected: %s", kind, attempt, reason)
     return None
+
+
+def trivia_path() -> Path:
+    return STATE_DIR / "trivia_people.json"
+
+
+def _mentions(text: str, names: list[str]) -> bool:
+    # Only the opening sentence: a later passing reference to someone else is fine.
+    opening = text.split("。")[0]
+    return any(name in opening for name in names)
+
+
+def remember_person(post: str):
+    """Ask the model who the post was about, so later posts can avoid them."""
+    question = f"次の文章の中心人物の名前だけを、説明を付けずに答えてください。\n\n{post}"
+    name = complete([{"role": "user", "content": question}], "trivia-person").strip(" 。\n*")
+    if not name.startswith(":warning:") and 0 < len(name) <= 40 and "\n" not in name:
+        trivia_log.record(trivia_path(), name)
 
 
 def post_scheduled(kind: str, channel: str):
@@ -232,6 +254,8 @@ def post_scheduled(kind: str, channel: str):
     for chunk in split_message(text, MARKDOWN_LIMIT):
         app.client.chat_postMessage(channel=channel, markdown_text=chunk)
     log.info("posted scheduled=%s channel=%s", kind, channel)
+    if kind == "trivia":
+        remember_person(text)
 
 
 def run_schedule(planner: Planner, channel: str, interval: float = 30.0):

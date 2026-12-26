@@ -76,7 +76,7 @@ Slack ──(Socket Mode / WebSocket)── valetd (Python, slack-bolt)
 | 種類 | 時刻 | 内容 |
 |---|---|---|
 | 朝の挨拶 | 毎日 `MORNING_TIME` (JST) | 曜日を踏まえた短い挨拶 |
-| 呟き | 1 日 `RANDOM_POSTS_PER_DAY` 回、`RANDOM_WINDOW` 内のランダムな時刻 | 哲学・科学などの偉人の豆知識 |
+| 呟き | 1 日 `RANDOM_POSTS_PER_DAY` 回、`RANDOM_WINDOW` 内のランダムな時刻 | 哲学・科学などの偉人の豆知識 (直近 30 人は避ける。`state/trivia_people.json` に記録) |
 
 - 当日の予定は `state/schedule.json` に保存し、再起動しても引き継ぐ (設定を変えた場合は組み直す)
 - 予定は起動時と日付が変わったときに決まり、`logs/bot.log` に `planned ...` として出る
