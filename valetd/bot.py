@@ -27,6 +27,9 @@ cfg = Config()
 llm: OpenAI | None = None
 app: App | None = None
 
+# Message subtypes that are still a person talking; edits, joins etc. are ignored.
+REPLYABLE_SUBTYPES = (None, "file_share", "thread_broadcast")
+
 _bot_user_id: str | None = None
 _rng = random.Random()
 
@@ -147,15 +150,18 @@ def on_mention(event, say):
 
 
 def on_message(event, say):
-    if event.get("subtype") or event.get("bot_id") or event.get("user") == bot_id():
+    if event.get("subtype") not in REPLYABLE_SUBTYPES:
+        return
+    if event.get("bot_id") or event.get("user") == bot_id():
         return
     channel, text = event["channel"], event.get("text", "")
-    if f"<@{bot_id()}>" in text:
-        return  # handled by app_mention
+    # app_mention is never delivered for DMs, so DMs are handled here with or without a mention.
     if event.get("channel_type") == "im":
         log.info("event=dm channel=%s user=%s", channel, event.get("user"))
         respond(channel, event.get("thread_ts") or event["ts"], event["ts"], say)
         return
+    if f"<@{bot_id()}>" in text:
+        return  # handled by app_mention
     # In channels: follow up only in threads where the bot already replied.
     thread_ts = event.get("thread_ts")
     if not thread_ts:
