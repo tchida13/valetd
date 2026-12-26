@@ -66,3 +66,24 @@ def test_long_thread_keeps_parent_and_newest_messages(env, monkeypatch):
     assert len(got) == 30
     assert [m["text"] for m in got[:2]] == ["m1", "m422"]
     assert got[-1]["text"] == "m450"
+
+
+def test_dm_with_mention_or_attachment_is_answered_once(env):
+    for extra in [{"text": "<@UBOT> hi"}, {"subtype": "file_share"}]:
+        env.say.calls.clear()
+        env.slack.replies = [msg("1.0", "U1", extra.get("text", "see file"))]
+        bot.on_message(event(channel_type="im", **extra), env.say)
+        assert len(env.say.calls) == 1
+
+
+def test_broadcast_reply_is_followed_up_and_edits_are_ignored(env):
+    env.slack.replies = [msg("1.0", "U1", "q"), msg("1.5", "UBOT", "a"), msg("2.0", "U1", "b")]
+    bot.on_message(event("2.0", thread_ts="1.0", subtype="message_changed"), env.say)
+    assert env.say.calls == []
+    bot.on_message(event("2.0", thread_ts="1.0", subtype="thread_broadcast"), env.say)
+    assert len(env.say.calls) == 1
+
+
+def test_channel_mention_is_left_to_app_mention(env):
+    bot.on_message(event("2.0", "<@UBOT> hi", thread_ts="1.0"), env.say)
+    assert env.say.calls == []
