@@ -4,6 +4,7 @@ Qwen sometimes drifts into Simplified Chinese mid-answer (语言, 远程, 公司
 Two passes, both skipping code blocks and inline code:
 
 1. WORD_MAP: Chinese words -> natural Japanese words (longest match first).
+   Words that could also appear across Japanese words are skipped after a kanji.
 2. CHAR_MAP: single characters that never appear in Japanese -> Japanese kanji.
    Every source char is outside Shift_JIS (cp932) and every target inside it;
    tests enforce this so valid Japanese text is never altered.
@@ -70,7 +71,24 @@ _PAIRS = (
 )
 CHAR_MAP: dict[str, str] = {_PAIRS[i]: _PAIRS[i + 1] for i in range(0, len(_PAIRS), 2)}
 
-_WORD_RE = re.compile("|".join(map(re.escape, sorted(WORD_MAP, key=len, reverse=True))))
+_KANJI = "[々一-鿿]"
+
+
+def _in_shift_jis(word: str) -> bool:
+    try:
+        word.encode("cp932")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def _word_pattern(word: str) -> str:
+    # A word spelled only with characters Japanese also uses can straddle two Japanese words
+    # (国内|存在 contains 内存), so it is replaced only when no kanji precedes it.
+    return f"(?<!{_KANJI}){re.escape(word)}" if _in_shift_jis(word) else re.escape(word)
+
+
+_WORD_RE = re.compile("|".join(map(_word_pattern, sorted(WORD_MAP, key=len, reverse=True))))
 _CHAR_RE = re.compile("[" + "".join(CHAR_MAP) + "]")
 # Fenced code blocks and inline code are left untouched.
 _CODE_RE = re.compile(r"```.*?(?:```|\Z)|`[^`\n]*`", re.DOTALL)
