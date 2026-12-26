@@ -86,6 +86,16 @@ def fetch_thread(channel: str, thread_ts: str) -> Thread:
     return build_thread(fetch_replies(channel, thread_ts), bot_id(), cfg.system_prompt)
 
 
+def fetch_dm(channel: str, event_ts: str) -> Thread:
+    """Recent top-level DM messages; anything older than the window is a new conversation."""
+    history = app.client.conversations_history(
+        channel=channel,
+        oldest=str(float(event_ts) - cfg.dm_history_hours * 3600),
+        limit=cfg.max_history,
+    )
+    return build_thread(history["messages"][::-1], bot_id(), cfg.system_prompt)
+
+
 def complete(messages: list[dict], tag: str) -> str:
     """Call the LLM and return Slack-ready text (errors become a warning message)."""
     started = time.perf_counter()
@@ -122,7 +132,7 @@ def complete(messages: list[dict], tag: str) -> str:
         return defuse_mentions(f":warning: LLM呼び出しに失敗しました: `{e}`")
 
 
-def respond(channel: str, thread_ts: str, event_ts: str, say, thread: Thread | None = None):
+def respond(channel: str, thread_ts: str | None, event_ts: str, say, thread: Thread | None = None):
     thread = thread or fetch_thread(channel, thread_ts)
     if not should_reply(thread, event_ts):
         log.info(
@@ -137,7 +147,7 @@ def respond(channel: str, thread_ts: str, event_ts: str, say, thread: Thread | N
     post_reply(channel, thread_ts, placeholder["ts"], reply)
 
 
-def post_reply(channel: str, thread_ts: str, placeholder_ts: str, reply: str):
+def post_reply(channel: str, thread_ts: str | None, placeholder_ts: str, reply: str):
     """Replace the placeholder with the first chunk and post the rest in the same thread."""
     first, *rest = split_message(reply)
     try:
@@ -167,7 +177,10 @@ def on_message(event, say):
     # app_mention is never delivered for DMs, so DMs are handled here with or without a mention.
     if event.get("channel_type") == "im":
         log.info("event=dm channel=%s user=%s", channel, event.get("user"))
-        respond(channel, event.get("thread_ts") or event["ts"], event["ts"], say)
+        if thread_ts := event.get("thread_ts"):
+            respond(channel, thread_ts, event["ts"], say)
+        else:
+            respond(channel, None, event["ts"], say, fetch_dm(channel, event["ts"]))
         return
     if f"<@{bot_id()}>" in text:
         return  # handled by app_mention

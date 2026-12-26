@@ -18,6 +18,7 @@ class Config:
     base_url: str = "http://127.0.0.1:8080/v1"
     system_prompt: str = "You are a helpful assistant."
     llm_timeout: float = 300.0
+    dm_history_hours: float = 6.0
     max_history: int = 30
     max_tokens: int = 8192
     log_content: bool = False
@@ -39,6 +40,7 @@ class Config:
             base_url=env.get("LLAMA_BASE_URL", cls.base_url),
             system_prompt=f"{prompt}\n{guard}" if guard else prompt,
             llm_timeout=float(env.get("LLM_TIMEOUT", cls.llm_timeout)),
+            dm_history_hours=float(env.get("DM_HISTORY_HOURS", cls.dm_history_hours)),
             max_history=int(env.get("MAX_HISTORY", cls.max_history)),
             max_tokens=int(env.get("MAX_TOKENS", cls.max_tokens)),
             log_content=env.get("LOG_CONTENT") == "1",
