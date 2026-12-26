@@ -34,7 +34,22 @@ PLIST
 write_plist com.valetd.llama "$ROOT/scripts/run_llama.sh"
 write_plist com.valetd.bot "$(command -v uv)" run --project "$ROOT" valetd
 
-for label in com.valetd.llama com.valetd.bot; do
+# Hourly log rotation (runs and exits, so no KeepAlive).
+cat > "$AGENTS/com.valetd.logrotate.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.valetd.logrotate</string>
+  <key>ProgramArguments</key>
+  <array><string>$ROOT/scripts/rotate_logs.sh</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>3600</integer>
+</dict>
+</plist>
+PLIST
+
+for label in com.valetd.llama com.valetd.bot com.valetd.logrotate; do
   launchctl bootout "gui/$UID_/$label" 2>/dev/null || true
   launchctl bootstrap "gui/$UID_" "$AGENTS/$label.plist"
   echo "loaded $label"

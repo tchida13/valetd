@@ -151,6 +151,8 @@ scripts/uninstall-launchd.sh   # 解除して停止
 - LaunchAgent はログイン後に動く。Mac の再起動後はログインが必要 (自動ログインを設定すれば無人で運用できる)
 - 蓋を閉じても止めない場合 (AC 電源推奨): `sudo pmset -a disablesleep 1`。戻すときは `sudo pmset -a disablesleep 0`
 
+- ログは 1 時間ごとに確認し、10MB を超えたら `bot.log.1` などに退避する (3 世代まで)。反映には `scripts/install-launchd.sh` の再実行が必要
+
 ### 状態確認・操作
 ```sh
 launchctl list | grep valetd                              # PID と直近の終了コード
