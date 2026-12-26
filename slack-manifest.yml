@@ -16,8 +16,6 @@ oauth_config:
       - groups:history
       - im:history
       - mpim:history
-      - im:write
-      - reactions:write
 settings:
   event_subscriptions:
     bot_events:
