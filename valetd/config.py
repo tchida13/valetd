@@ -5,11 +5,23 @@ from dataclasses import dataclass, field
 from datetime import time
 
 from valetd.scheduler import parse_hhmm, parse_window
+from valetd.search import PROVIDERS
 
 DEFAULT_LANGUAGE_GUARD = (
     "日本語で答えるときは日本語の漢字（常用漢字）だけを使い、"
     "中国語の簡体字・繁体字を混ぜないでください。"
 )
+
+
+def _search_provider(env: Mapping[str, str]) -> str:
+    # A Brave key on its own keeps enabling Brave search.
+    key = env.get("BRAVE_API_KEY", "")
+    provider = env.get("SEARCH_PROVIDER") or ("brave" if key else "")
+    if provider and provider not in PROVIDERS:
+        raise ValueError(f"invalid SEARCH_PROVIDER: {provider}")
+    if provider == "brave" and not key:
+        raise ValueError("SEARCH_PROVIDER=brave requires BRAVE_API_KEY")
+    return provider
 
 
 @dataclass(frozen=True)
@@ -18,7 +30,9 @@ class Config:
     base_url: str = "http://127.0.0.1:8080/v1"
     system_prompt: str = "You are a helpful assistant."
     llm_timeout: float = 300.0
-    brave_api_key: str = field(default="", repr=False)  # empty disables web search
+    brave_api_key: str = field(default="", repr=False)
+    search_provider: str = ""  # "brave" or "ddgs"; empty disables web search
+    ddgs_backend: str = "yahoo,duckduckgo,brave"
     dm_history_hours: float = 6.0
     max_history: int = 30
     max_tokens: int = 8192
@@ -42,6 +56,8 @@ class Config:
             system_prompt=f"{prompt}\n{guard}" if guard else prompt,
             llm_timeout=float(env.get("LLM_TIMEOUT", cls.llm_timeout)),
             brave_api_key=env.get("BRAVE_API_KEY", ""),
+            search_provider=_search_provider(env),
+            ddgs_backend=env.get("DDGS_BACKEND") or cls.ddgs_backend,
             dm_history_hours=float(env.get("DM_HISTORY_HOURS", cls.dm_history_hours)),
             max_history=int(env.get("MAX_HISTORY", cls.max_history)),
             max_tokens=int(env.get("MAX_TOKENS", cls.max_tokens)),

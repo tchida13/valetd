@@ -183,7 +183,10 @@ def run_search(call: dict, sources: list[str]) -> str:
         query = json.loads(call["arguments"])["query"]
         if cfg.log_content:
             log.info("search query=%r", query)
-        results = search.brave_search(query, cfg.brave_api_key)
+        if cfg.search_provider == "ddgs":
+            results = search.ddgs_search(query, cfg.ddgs_backend)
+        else:
+            results = search.brave_search(query, cfg.brave_api_key)
     except Exception as e:  # the message may contain the query, so log only the type
         log.warning("search failed: %s", type(e).__name__)
         return "検索に失敗しました。検索せずに分かる範囲で答えてください。"
@@ -193,12 +196,12 @@ def run_search(call: dict, sources: list[str]) -> str:
 
 
 def generate(messages: list[dict], on_partial: Callable[[str], None] | None):
-    """Run the model, letting conversation replies search the web when a key is configured.
+    """Run the model, letting conversation replies search the web when a provider is configured.
 
     Returns (content, finish_reason, usage, source_urls).
     """
     sources: list[str] = []
-    if on_partial is None or not cfg.brave_api_key:
+    if on_partial is None or not cfg.search_provider:
         return *request_completion(messages, on_partial)[:3], sources
     chat, searches = list(messages), 0
     while True:
