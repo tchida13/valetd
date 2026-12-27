@@ -25,7 +25,7 @@ def script(env, monkeypatch, *rounds):
         return iter(pending.pop(0))
 
     monkeypatch.setattr(env.llm.chat.completions, "create", create)
-    monkeypatch.setattr(bot, "cfg", Config(brave_api_key="k"))
+    monkeypatch.setattr(bot, "cfg", Config(search_provider="brave", brave_api_key="k"))
 
 
 def ask():

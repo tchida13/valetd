@@ -1,11 +1,17 @@
-"""Web search through the Brave Search API, offered to the model as a tool."""
+"""Web search (Brave Search API or the keyless ddgs library), offered to the model as a tool."""
 
 import json
 import re
+import time
 import urllib.parse
 import urllib.request
 from datetime import date
 
+from ddgs import DDGS
+
+PROVIDERS = ("brave", "ddgs")
+# ddgs often comes back empty-handed once and succeeds on the next try.
+DDGS_ATTEMPTS = 3
 ENDPOINT = "https://api.search.brave.com/res/v1/web/search"
 RESULTS = 5
 _TAG_RE = re.compile(r"<[^>]+>")
@@ -46,6 +52,24 @@ def brave_search(query: str, api_key: str) -> list[dict]:
         }
         for r in data.get("web", {}).get("results", [])[:RESULTS]
         if r.get("url", "").startswith(("https://", "http://"))
+    ]
+
+
+def ddgs_search(query: str, backend: str) -> list[dict]:
+    for attempt in range(1, DDGS_ATTEMPTS + 1):
+        try:
+            found = DDGS(timeout=10).text(
+                query, region="us-en", max_results=RESULTS, backend=backend
+            )
+            break
+        except Exception:
+            if attempt == DDGS_ATTEMPTS:
+                raise
+            time.sleep(1)
+    return [
+        {"title": r.get("title", ""), "url": r["href"], "snippet": r.get("body", "")}
+        for r in found[:RESULTS]
+        if r.get("href", "").startswith(("https://", "http://"))
     ]
 
 
