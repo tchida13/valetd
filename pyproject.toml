@@ -8,6 +8,7 @@ dependencies = [
     "openai>=1.50",
     "python-dotenv>=1.0",
     "ddgs>=9.16",
+    "markdown-it-py>=3",
 ]
 
 [project.scripts]

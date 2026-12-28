@@ -13,6 +13,7 @@ oauth_config:
       - app_mentions:read
       - chat:write
       - files:read
+      - files:write
       - channels:history
       - groups:history
       - im:history

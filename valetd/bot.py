@@ -17,7 +17,7 @@ from openai import OpenAI
 from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 
-from valetd import memory, search, trivia_log
+from valetd import memory, report, search, trivia_log
 from valetd.attachments import MARKER, download, inline_files
 from valetd.config import Config
 from valetd.history import (
@@ -45,6 +45,7 @@ app: App | None = None
 REPLYABLE_SUBTYPES = (None, "file_share", "thread_broadcast")
 
 STATE_DIR = Path(__file__).resolve().parent.parent / "state"
+REPORT_DIR = STATE_DIR.parent / "reports"
 
 # Slack accepts 12,000 characters of markdown_text; leave some margin.
 MARKDOWN_LIMIT = 11000
@@ -324,6 +325,35 @@ def memory_reply(thread: Thread) -> str | None:
     return defuse_mentions(reply)
 
 
+def make_report(channel: str, thread_ts: str | None, say, thread: Thread, topic: str):
+    placeholder = say(text=PLACEHOLDER, thread_ts=thread_ts, **NO_UNFURL)
+    ts = placeholder["ts"]
+    messages = with_memory(thread)
+    messages = [*messages[:-1], {"role": "user", "content": report.PROMPT + topic}]
+    text = complete(messages, f"channel={channel} report", show_partial(channel, ts))
+    if text.startswith(":warning:"):
+        post_reply(channel, thread_ts, ts, text)
+        return
+    try:
+        path = report.save(REPORT_DIR, text, topic, datetime.now(JST))
+    except OSError:
+        log.exception("report save failed")
+        post_reply(channel, thread_ts, ts, ":warning: レポートの保存に失敗しました。")
+        return
+    done = f"レポートを保存しました: `reports/{path.name}`"
+    try:
+        app.client.files_upload_v2(
+            channel=channel,
+            thread_ts=thread_ts,
+            file=str(path),
+            title=report.title_of(text, topic),
+        )
+    except Exception as e:  # the local copy is what matters; attaching needs files:write
+        log.warning("report upload failed: %s", type(e).__name__)
+        done += "\n(Slack への添付はできませんでした。`files:write` 権限を確認してください)"
+    post_reply(channel, thread_ts, ts, done)
+
+
 def respond(channel: str, thread_ts: str | None, event_ts: str, say, thread: Thread | None = None):
     thread = thread or fetch_thread(channel, thread_ts)
     if not should_reply(thread, event_ts):
@@ -336,6 +366,9 @@ def respond(channel: str, thread_ts: str | None, event_ts: str, say, thread: Thr
         return
     if (done := memory_reply(thread)) is not None:
         say(text=done, thread_ts=thread_ts, **NO_UNFURL)
+        return
+    if topic := report.parse_command(latest_request(thread)[1]):
+        make_report(channel, thread_ts, say, thread, topic)
         return
     placeholder = say(text=PLACEHOLDER, thread_ts=thread_ts, **NO_UNFURL)
     reply = complete(
@@ -428,8 +461,11 @@ def regenerate(channel: str, target: dict, before: list[dict]):
     while before and before[-1].get("user") == bot_id():
         before = before[:-1]
     thread = to_thread(before)
-    # A memory command has nothing to regenerate (and must not run twice).
-    if not thread.ends_with_user or memory.parse_command(latest_request(thread)[1]):
+    # Commands have nothing to regenerate (and must not run twice).
+    if not thread.ends_with_user:
+        return
+    request = latest_request(thread)[1]
+    if memory.parse_command(request) or report.parse_command(request):
         return
     ts, thread_ts = target["ts"], target.get("thread_ts")
     app.client.chat_update(channel=channel, ts=ts, markdown_text=PLACEHOLDER)
