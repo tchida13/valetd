@@ -17,7 +17,7 @@ from openai import OpenAI
 from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 
-from valetd import search, trivia_log
+from valetd import memory, search, trivia_log
 from valetd.attachments import MARKER, download, inline_files
 from valetd.config import Config
 from valetd.history import (
@@ -285,6 +285,45 @@ def complete(
         return defuse_mentions(f":warning: LLM呼び出しに失敗しました: `{e}`")
 
 
+def memory_store():
+    if cfg.notion_token:
+        return memory.NotionMemory(cfg.notion_token, cfg.notion_page_id)
+    return memory.LocalMemory(STATE_DIR / "memory.json")
+
+
+def latest_request(thread: Thread) -> tuple[str, str]:
+    """(user ID, text without attachments) of the message being answered."""
+    speaker, _, text = thread.messages[-1]["content"].partition(": ")
+    return speaker.strip("<@>"), text.split(f"\n\n{MARKER}")[0]
+
+
+def with_memory(thread: Thread) -> list[dict]:
+    """The thread's messages with the asker's memories added to the system prompt."""
+    user, _ = latest_request(thread)
+    try:
+        section = memory.prompt_section(memory_store().load(), user)
+    except Exception as e:  # a memory outage must not block the reply
+        log.warning("memory load failed: %s", type(e).__name__)
+        return thread.messages
+    system, *rest = thread.messages
+    return [{**system, "content": system["content"] + section}, *rest]
+
+
+def memory_reply(thread: Thread) -> str | None:
+    """Handle a memory command without calling the model; None if it is not one."""
+    user, text = latest_request(thread)
+    command = memory.parse_command(text)
+    if command is None:
+        return None
+    try:
+        reply = memory.run_command(memory_store(), user, *command)
+    except Exception as e:
+        log.warning("memory %s failed: %s", command[0], type(e).__name__)
+        return ":warning: 記憶の読み書きに失敗しました。"
+    log.info("memory command=%s user=%s", command[0], user)
+    return defuse_mentions(reply)
+
+
 def respond(channel: str, thread_ts: str | None, event_ts: str, say, thread: Thread | None = None):
     thread = thread or fetch_thread(channel, thread_ts)
     if not should_reply(thread, event_ts):
@@ -295,9 +334,12 @@ def respond(channel: str, thread_ts: str | None, event_ts: str, say, thread: Thr
             event_ts,
         )
         return
+    if (done := memory_reply(thread)) is not None:
+        say(text=done, thread_ts=thread_ts, **NO_UNFURL)
+        return
     placeholder = say(text=PLACEHOLDER, thread_ts=thread_ts, **NO_UNFURL)
     reply = complete(
-        thread.messages,
+        with_memory(thread),
         f"channel={channel} thread={thread_ts}",
         show_partial(channel, placeholder["ts"]),
     )
@@ -386,12 +428,13 @@ def regenerate(channel: str, target: dict, before: list[dict]):
     while before and before[-1].get("user") == bot_id():
         before = before[:-1]
     thread = to_thread(before)
-    if not thread.ends_with_user:
+    # A memory command has nothing to regenerate (and must not run twice).
+    if not thread.ends_with_user or memory.parse_command(latest_request(thread)[1]):
         return
     ts, thread_ts = target["ts"], target.get("thread_ts")
     app.client.chat_update(channel=channel, ts=ts, markdown_text=PLACEHOLDER)
     reply = complete(
-        thread.messages, f"channel={channel} regenerate={ts}", show_partial(channel, ts)
+        with_memory(thread), f"channel={channel} regenerate={ts}", show_partial(channel, ts)
     )
     post_reply(channel, thread_ts, ts, reply)
 

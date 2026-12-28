@@ -1,5 +1,6 @@
 """Settings read from environment variables (no I/O at import time)."""
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import time
@@ -24,6 +25,19 @@ def _search_provider(env: Mapping[str, str]) -> str:
     return provider
 
 
+def _notion_page_id(env: Mapping[str, str]) -> str:
+    """Accept a page ID or a page URL (the ID is its last 32 hex digits)."""
+    value = env.get("NOTION_PAGE_ID", "")
+    if bool(value) != bool(env.get("NOTION_TOKEN")):
+        raise ValueError("set both NOTION_TOKEN and NOTION_PAGE_ID, or neither")
+    if not value:
+        return ""
+    found = re.search(r"[0-9a-f]{32}$", value.split("?")[0].rstrip("/").replace("-", "").lower())
+    if not found:
+        raise ValueError("NOTION_PAGE_ID does not contain a page ID")
+    return found[0]
+
+
 @dataclass(frozen=True)
 class Config:
     model: str = "qwen4"
@@ -34,6 +48,8 @@ class Config:
     search_provider: str = ""  # "brave" or "ddgs"; empty disables web search
     ddgs_backend: str = "yahoo,duckduckgo,brave"
     dm_history_hours: float = 6.0
+    notion_token: str = field(default="", repr=False)  # empty keeps memories in a local file
+    notion_page_id: str = ""
     max_history: int = 30
     max_tokens: int = 8192
     log_content: bool = False
@@ -58,6 +74,8 @@ class Config:
             brave_api_key=env.get("BRAVE_API_KEY", ""),
             search_provider=_search_provider(env),
             ddgs_backend=env.get("DDGS_BACKEND") or cls.ddgs_backend,
+            notion_token=env.get("NOTION_TOKEN", ""),
+            notion_page_id=_notion_page_id(env),
             dm_history_hours=float(env.get("DM_HISTORY_HOURS", cls.dm_history_hours)),
             max_history=int(env.get("MAX_HISTORY", cls.max_history)),
             max_tokens=int(env.get("MAX_TOKENS", cls.max_tokens)),

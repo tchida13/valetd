@@ -74,6 +74,24 @@ Slack ──(Socket Mode / WebSocket)── valetd (Python, slack-bolt)
 - 生成上限に達して途中で切れた場合は、末尾にその旨を明記する
 - より新しい発言がスレッドにある古いイベント (再接続時の再送など) には返信しない
 
+### 記憶
+| 発言 (メンションや DM で) | 動作 |
+|---|---|
+| `覚えて：<内容>` | 内容を保存する (500 文字まで) |
+| `忘れて：<言葉>` | その言葉を含む自分の記憶を削除する |
+| `記憶一覧` | 自分の記憶を表示する |
+
+- 記憶は発言者ごとに分け、その人への返信でだけ参照する。チャンネルの返信に内容が現れることがある
+- 保存先は既定で `state/memory.json`。Web 検索が有効な場合、記憶の内容が検索語に含まれうる
+
+#### Notion に保存する
+1. [開発者ポータル](https://app.notion.com/developers/connections) で *New connection* → 認証方法 *API token* で接続を作る (ワークスペースのオーナーのみ)
+2. *Configuration* タブで *Read content*・*Insert content*・*Update content* を有効にし、*API token* をコピーする
+3. 記憶用のページを作り、ページ右上の `•••` → *Connections* → *+ Add connection* でこの接続を追加する
+4. `.env` に `NOTION_TOKEN` と `NOTION_PAGE_ID` (ページの URL でよい) を書き、ボットを再起動する
+
+1 件がページの箇条書き 1 行 (`[ユーザー ID] 内容`) になる。Notion 上で編集・削除でき、`[ユーザー ID]` のない行は全員の記憶として扱う。内容は Notion に送られる。切り替え前のローカルの記憶は移行しない。
+
 ### 定期投稿
 `SCHEDULE_CHANNEL` を設定すると有効になる。
 
@@ -126,6 +144,7 @@ Qwen は日本語の文章に中国語の簡体字を混ぜることがある。
 | `SEARCH_PROVIDER` | (空 = 無効) | `ddgs` (キー不要の非公式ライブラリ。失敗しやすく、3 回まで試し直してもだめなら検索せずに答える) か `brave`。`BRAVE_API_KEY` だけを設定した場合は `brave` |
 | `DDGS_BACKEND` | `yahoo,duckduckgo,brave` | `ddgs` が使う検索元 (カンマ区切り)。検索語は指定した複数の検索サイトに送られうる |
 | `BRAVE_API_KEY` | (空 = 無効) | [Brave Search API](https://brave.com/search/api/) のキー。料金と利用条件は公式ページで確認する。モデルが作った検索語 (会話の内容を含みうる) が Brave に送られる。`ddgs` でも検索元に同じように送られる |
+| `NOTION_TOKEN` / `NOTION_PAGE_ID` | (空 = ローカル保存) | 記憶の保存先を Notion のページにする |
 | `DM_HISTORY_HOURS` | `6` | DM で文脈に含める時間の幅 (時間) |
 | `MAX_HISTORY` | `30` | 文脈に含めるスレッドのメッセージ数 |
 | `MAX_TOKENS` | `8192` | 1 回の生成の上限 (推論を含む) |
