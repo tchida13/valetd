@@ -17,7 +17,7 @@ from openai import OpenAI
 from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 
-from valetd import memory, report, search, trivia_log
+from valetd import improve, memory, report, search, trivia_log
 from valetd.attachments import MARKER, download, inline_files
 from valetd.config import Config
 from valetd.history import (
@@ -325,6 +325,28 @@ def memory_reply(thread: Thread) -> str | None:
     return defuse_mentions(reply)
 
 
+def improve_reply(thread: Thread) -> str | None:
+    """Handle an improvement request without calling the model; None if it is not one."""
+    user, text = latest_request(thread)
+    request = improve.parse_command(text)
+    if request is None:
+        return None
+    if not (cfg.owner_user_id and cfg.github_repo):
+        return "改善要望の受付は設定されていません。"
+    if user != cfg.owner_user_id:
+        log.info("improve refused user=%s", user)
+        return "改善要望を出せるのは、このボットの管理者だけです。"
+    if reason := improve.rejection(request):
+        return reason
+    try:
+        url = improve.create_issue(cfg.github_repo, request)
+    except Exception as e:  # the request text stays out of the log
+        log.warning("issue creation failed: %s", type(e).__name__)
+        return ":warning: Issue の作成に失敗しました。"
+    log.info("improve issue=%s", url)
+    return f"公開の Issue を作成しました: {url}"
+
+
 def make_report(channel: str, thread_ts: str | None, say, thread: Thread, topic: str):
     placeholder = say(text=PLACEHOLDER, thread_ts=thread_ts, **NO_UNFURL)
     ts = placeholder["ts"]
@@ -365,6 +387,9 @@ def respond(channel: str, thread_ts: str | None, event_ts: str, say, thread: Thr
         )
         return
     if (done := memory_reply(thread)) is not None:
+        say(text=done, thread_ts=thread_ts, **NO_UNFURL)
+        return
+    if (done := improve_reply(thread)) is not None:
         say(text=done, thread_ts=thread_ts, **NO_UNFURL)
         return
     if topic := report.parse_command(latest_request(thread)[1]):
@@ -465,7 +490,7 @@ def regenerate(channel: str, target: dict, before: list[dict]):
     if not thread.ends_with_user:
         return
     request = latest_request(thread)[1]
-    if memory.parse_command(request) or report.parse_command(request):
+    if any(m.parse_command(request) for m in (memory, report, improve)):
         return
     ts, thread_ts = target["ts"], target.get("thread_ts")
     app.client.chat_update(channel=channel, ts=ts, markdown_text=PLACEHOLDER)
