@@ -57,6 +57,8 @@ class Config:
     # Sampling (llama.cpp's own defaults otherwise; Qwen drifts into Chinese at temperature 1.0).
     sampling: dict = field(default_factory=dict)
     extra_sampling: dict = field(default_factory=dict)
+    owner_user_id: str = ""  # the only user who may request improvements; empty disables
+    github_repo: str = ""  # "owner/name" for improvement issues
     schedule_channel: str = ""
     morning_time: time = time(8, 0)
     random_posts_per_day: int = 2
@@ -90,6 +92,8 @@ class Config:
                 "top_k": int(env.get("TOP_K", "20")),
                 "min_p": float(env.get("MIN_P", "0")),
             },
+            owner_user_id=env.get("OWNER_USER_ID", ""),
+            github_repo=env.get("GITHUB_REPO", ""),
             schedule_channel=env.get("SCHEDULE_CHANNEL", ""),
             morning_time=parse_hhmm(env.get("MORNING_TIME", "08:00")),
             random_posts_per_day=int(env.get("RANDOM_POSTS_PER_DAY", cls.random_posts_per_day)),
